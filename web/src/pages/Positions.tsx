@@ -20,9 +20,11 @@ export function Positions() {
   const [shown, setShown] = useState(INITIAL);
   const sym = useNativeSymbol();
 
+  // licznik transakcji dotyczy bieżącej sesji — bez niej nie ma czego liczyć, a nowa sesja zaczyna od zera
   useEffect(() => {
-    void api.get<Trade[]>('/api/trades?limit=2000').then(setTrades).catch(() => undefined);
-  }, [historyVersion, liveTrades.length]);
+    if (!session) return setTrades([]);
+    void api.get<Trade[]>(`/api/trades?limit=2000&sessionId=${session.id}`).then(setTrades).catch(() => undefined);
+  }, [session?.id, historyVersion, liveTrades.length]);
 
   // zmiana filtra zaczyna od krótkiej listy
   useEffect(() => setShown(INITIAL), [side]);
