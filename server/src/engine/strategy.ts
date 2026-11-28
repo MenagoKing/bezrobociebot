@@ -64,13 +64,13 @@ export function positionPnlPct(position: Position, priceSol: number): number {
 }
 
 /**
- * Rozrzut maks. czasu trzymania per pozycja (deterministyczny z id pozycji, ±25%) — żeby pozycje otwarte
+ * Rozrzut maks. czasu trzymania per pozycja (deterministyczny z id pozycji, ±75%) — żeby pozycje otwarte
  * prawie naraz (wiele portfeli w jednym wachlarzu) nie wygasały co do sekundy razem, tylko rozłożone w czasie.
  */
 function maxHoldJitter(positionId: number): number {
   const h = Math.sin(positionId * 12.9898) * 43758.5453;
   const frac = h - Math.floor(h);
-  return 0.75 + frac * 0.5;
+  return 0.25 + frac * 1.5;
 }
 
 /**
