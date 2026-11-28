@@ -1,7 +1,7 @@
 import { SOLANA, type Candle, type MarketSnapshot, type TokenInfo, type TokenSearchResult } from '../../../shared/types.ts';
 import type { ChainRegistry } from '../chains/chainRegistry.ts';
 import { RetryableError, UserError, fetchJson, sleep } from '../core/util.ts';
-import { WSOL_MINT, type MarketProvider } from './provider.ts';
+import { WSOL_MINT, type MarketProvider, type RawTrade, type TradesBatch } from './provider.ts';
 
 const DEX = 'https://api.dexscreener.com/latest/dex';
 const GECKO = 'https://api.geckoterminal.com/api/v2/networks';
@@ -64,7 +64,36 @@ function geckoGate<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const liq = (p: DexPair) => p.liquidity?.usd ?? 0;
+/**
+ * Za ile ms odpowiedź w cache CDN wygaśnie (GeckoTerminal: s-maxage=30 + nagłówek Age). Wcześniejsze zapytanie
+ * zwróci te same dane i tylko zużyje limit, więc następne pobranie planujemy tuż po wygaśnięciu (4–35 s).
+ */
+export function cacheRefreshMs(h: Headers): number | undefined {
+  const cc = h.get('cache-control') ?? '';
+  const m = /s-maxage=(\d+)/.exec(cc) ?? /max-age=(\d+)/.exec(cc);
+  if (!m) return undefined;
+  const left = Number(m[1]) - (Number(h.get('age')) || 0);
+  return Math.min(35_000, Math.max(4000, left * 1000 + 1500));
+}
+
+/** Krzywa pump.fun: wirtualnie 30 SOL × 1,073 mld tokenów na starcie (stały iloczyn rezerw). */
+const PUMP_CURVE_K = 30 * 1_073_000_000;
+
+/**
+ * Płynność pary w USD. Dla tokenów na krzywej pump.fun DexScreener jej nie podaje — wtedy szacunek z ceny:
+ * wirtualne SOL = √(cena w SOL × k), realne = wirtualne − 30, płynność liczona jak w AMM (obie strony = 2 × SOL).
+ */
+export function pairLiquidityUsd(p: Pick<DexPair, 'dexId' | 'liquidity' | 'priceNative' | 'priceUsd'>): number {
+  if (typeof p.liquidity?.usd === 'number') return p.liquidity.usd;
+  const native = Number(p.priceNative ?? 0);
+  const usd = Number(p.priceUsd ?? 0);
+  if (p.dexId === 'pumpfun' && native > 0 && usd > 0) {
+    const realSol = Math.max(0, Math.sqrt(native * PUMP_CURVE_K) - 30);
+    return Math.round(2 * realSol * (usd / native));
+  }
+  return 0;
+}
+const liq = pairLiquidityUsd;
 
 /**
  * Dane rzeczywiste dla Solany i sieci EVM: DexScreener (cena/płynność/wolumen)
@@ -89,9 +118,7 @@ export class LiveMarketProvider implements MarketProvider {
     const key = `${chain}:${address.toLowerCase()}`;
     const hit = this.priceCache.get(key);
     if (hit && Date.now() - hit.at < 60_000) return hit.value;
-    const pairs = (await this.tokenPairs(address)).filter(
-      (p) => p.chainId === chain && same(p.baseToken.address, address) && STABLES.includes(p.quoteToken.symbol.toUpperCase()),
-    );
+    const pairs = (await this.tokenPairs(address)).filter((p) => p.chainId === chain && same(p.baseToken.address, address) && STABLES.includes(p.quoteToken.symbol.toUpperCase()));
     const best = pairs.sort((a, b) => liq(b) - liq(a))[0];
     const price = Number(best?.priceUsd);
     if (!Number.isFinite(price) || price <= 0) throw new Error(`Nie udało się wycenić ${address} na ${chain}`);
@@ -232,15 +259,64 @@ export class LiveMarketProvider implements MarketProvider {
     };
   }
 
+  /**
+   * Ostatnie transakcje na puli tokena (GeckoTerminal, maks. 300 z 24 h, opóźnienie rzędu kilku sekund).
+   * Strona transakcji liczona względem naszego tokena: kupno = token trafia do kupującego.
+   */
+  async fetchTrades(token: TokenInfo, minUsd: number): Promise<TradesBatch | null> {
+    const network = token.chain === SOLANA ? 'solana' : this.chains.evmConfig(token.chain)?.geckoNetwork;
+    if (!network) return null;
+    type GeckoTrade = {
+      id: string;
+      attributes: {
+        block_timestamp: string;
+        tx_from_address: string;
+        tx_hash?: string;
+        to_token_address: string;
+        price_from_in_usd: string;
+        price_to_in_usd: string;
+        volume_in_usd: string;
+        is_anomalous?: boolean;
+      };
+    };
+    try {
+      const threshold = Math.max(0, minUsd - 0.01);
+      let nextPollMs: number | undefined;
+      const data = await geckoGate(() =>
+        fetchJson<{ data?: GeckoTrade[] }>(`${GECKO}/${network}/pools/${token.pairAddress}/trades?trade_volume_in_usd_greater_than=${threshold}`, {
+          headers: { accept: 'application/json;version=20230302' },
+          timeoutMs: 10_000,
+          onResponse: (res) => (nextPollMs = cacheRefreshMs(res.headers)),
+        }),
+      );
+      const out: RawTrade[] = [];
+      for (const t of data.data ?? []) {
+        const a = t.attributes;
+        if (a.is_anomalous) continue;
+        const buy = same(a.to_token_address, token.address);
+        const usd = Number(a.volume_in_usd);
+        const ts = Date.parse(a.block_timestamp);
+        if (!Number.isFinite(usd) || !Number.isFinite(ts)) continue;
+        out.push({ id: t.id, ts, side: buy ? 'buy' : 'sell', usd, priceUsd: Number(buy ? a.price_to_in_usd : a.price_from_in_usd) || 0, wallet: a.tx_from_address, tx: a.tx_hash });
+      }
+      return { trades: out, nextPollMs };
+    } catch (err) {
+      if ((err as { status?: number }).status === 404) return null;
+      throw err;
+    }
+  }
+
   async fetchCandles(token: TokenInfo, timeframeSec: number, limit: number): Promise<Candle[] | null> {
     const tf = GECKO_TF[timeframeSec];
     const network = token.chain === SOLANA ? 'solana' : this.chains.evmConfig(token.chain)?.geckoNetwork;
     if (!tf || !network) return null;
     try {
-      const data = await geckoGate(() => fetchJson<{ data?: { attributes?: { ohlcv_list?: number[][] } } }>(
-        `${GECKO}/${network}/pools/${token.pairAddress}/ohlcv/${tf[0]}?aggregate=${tf[1]}&limit=${Math.min(limit, 1000)}&currency=usd&token=base`,
-        { headers: { accept: 'application/json;version=20230302' }, timeoutMs: 10_000 },
-      ));
+      const data = await geckoGate(() =>
+        fetchJson<{ data?: { attributes?: { ohlcv_list?: number[][] } } }>(`${GECKO}/${network}/pools/${token.pairAddress}/ohlcv/${tf[0]}?aggregate=${tf[1]}&limit=${Math.min(limit, 1000)}&currency=usd&token=base`, {
+          headers: { accept: 'application/json;version=20230302' },
+          timeoutMs: 10_000,
+        }),
+      );
       const list = data.data?.attributes?.ohlcv_list ?? [];
       return list
         .map(([time, open, high, low, close, volume]) => ({

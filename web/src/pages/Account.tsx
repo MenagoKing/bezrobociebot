@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { type AccountInfo, type TradingWallet, type WalletKind } from '../../../shared/types.ts';
+import { type AccountInfo, type BotLogin, type TradingWallet, type WalletKind } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { ActionButton, Badge, Modal, PageHeader, PageIcons, Panel } from '../components/ui.tsx';
 import { fmtAgo, fmtDateTime, fmtSol } from '../format.ts';
+import { openExternal } from '../openExternal.ts';
 import { toast, useStore } from '../store.ts';
 import { addressUrl } from '../chains.ts';
 import { ExtLink } from '../components/ExtLink.tsx';
@@ -132,7 +133,7 @@ const shortAddr = (a: string) => (a.length > 14 ? `${a.slice(0, 6)}…${a.slice(
 
 const NAMES_KEY = 'soldesk.botNames';
 
-function loadNames(): Record<string, string> {
+export function loadNames(): Record<string, string> {
   try {
     return JSON.parse(localStorage.getItem(NAMES_KEY) ?? '{}') as Record<string, string>;
   } catch {
@@ -149,27 +150,33 @@ function saveName(address: string, name: string): void {
 
 const SOURCES_KEY = 'soldesk.botSources';
 
-/** Skąd pochodzi portfel bota — pokazywane jako ikonka przy nazwie i w tabeli. */
+/** Skąd pochodzi portfel bota — do wyboru przy imporcie; logo z samej strony (bez sieci: monogram). */
 export const BOT_SOURCES = [
-  { id: 'pumpfun', label: 'Pump.fun', mono: 'P', color: '#53d769' },
+  { id: 'pumpfun', label: 'Pump.fun', mono: 'P', color: '#53d769', logo: 'https://pump.fun/logo.png', site: 'https://pump.fun/' },
+  { id: 'gmgn', label: 'GMGN', mono: 'G', color: '#6be675', logo: 'https://gmgn.ai/static/logo.png', site: 'https://gmgn.ai/?chain=sol' },
+  { id: 'fomo', label: 'FOMO', mono: 'F', color: '#ff6b3d', logo: 'https://fomo.family/apple-touch-icon.png', site: 'https://fomo.family/' },
+] as const;
+/** Źródła z wcześniejszych wersji — nie do wyboru, ale boty już tak oznaczone dalej je pokazują. */
+const LEGACY_SOURCES = [
   { id: 'phantom', label: 'Phantom', mono: 'Ph', color: '#ab9ff2' },
   { id: 'solflare', label: 'Solflare', mono: 'S', color: '#fc8f3b' },
   { id: 'backpack', label: 'Backpack', mono: 'B', color: '#e33e3f' },
-  { id: 'gmgn', label: 'GMGN', mono: 'G', color: '#6be675' },
   { id: 'photon', label: 'Photon', mono: 'Pt', color: '#6c8cff' },
   { id: 'bullx', label: 'BullX', mono: 'Bx', color: '#f5c542' },
   { id: 'axiom', label: 'Axiom', mono: 'A', color: '#e8e8e8' },
   { id: 'trojan', label: 'Trojan', mono: 'T', color: '#3fb6f5' },
   { id: 'other', label: 'Inne', mono: '?', color: '#7f8b9c' },
 ] as const;
-type BotSourceId = (typeof BOT_SOURCES)[number]['id'] | 'soldesk';
+type BotSourceId = (typeof BOT_SOURCES)[number]['id'] | (typeof LEGACY_SOURCES)[number]['id'] | 'soldesk';
 const APP_SOURCE = { id: 'soldesk', label: 'Utworzony w aplikacji', mono: 'SD', color: '#8b6cff' } as const;
+type SourceMeta = { id: string; label: string; mono: string; color: string; logo?: string };
 
-function sourceInfo(id: string | undefined) {
-  return BOT_SOURCES.find((s) => s.id === id) ?? (id === 'soldesk' ? APP_SOURCE : null);
+export function sourceInfo(id: string | undefined) {
+  const all: readonly SourceMeta[] = [...BOT_SOURCES, ...LEGACY_SOURCES, APP_SOURCE];
+  return all.find((s) => s.id === id) ?? null;
 }
 
-function loadSources(): Record<string, BotSourceId> {
+export function loadSources(): Record<string, BotSourceId> {
   try {
     return JSON.parse(localStorage.getItem(SOURCES_KEY) ?? '{}') as Record<string, BotSourceId>;
   } catch {
@@ -185,13 +192,26 @@ function saveSource(address: string, source: BotSourceId | null): void {
 }
 
 /** Mała ikonka źródła (monogram w kolorze platformy). */
-function SourceIcon({ id, size = 18 }: { id: string | undefined; size?: number }) {
+export function SourceIcon({ id, size = 18 }: { id: string | undefined; size?: number }) {
   const s = sourceInfo(id);
+  const [broken, setBroken] = useState(false);
   if (!s) return null;
+  if (s.logo && !broken) return <img className="src-logo" src={s.logo} alt={s.label} title={s.label} width={size} height={size} referrerPolicy="no-referrer" onError={() => setBroken(true)} />;
   return (
     <span className="src-ico" title={s.label} style={{ width: size, height: size, fontSize: size * 0.48, color: s.color, borderColor: s.color, background: `${s.color}22` }}>
       {s.mono}
     </span>
+  );
+}
+
+/** Krótka podpowiedź, skąd wziąć klucz — zależnie od wybranej platformy. */
+function KeyHint({ origin }: { origin: string | null }) {
+  const s = sourceInfo(origin ?? undefined);
+  const where = s && BOT_SOURCES.some((b) => b.id === s.id) ? `${s.label}: ustawienia portfela → Export private key.` : 'Wybierz platformę powyżej.';
+  return (
+    <>
+      {where} Wklej klucz, nie adres ani frazę 12/24 słów.
+    </>
   );
 }
 
@@ -200,16 +220,17 @@ function SourcePicker({ value, onChange }: { value: BotSourceId | null; onChange
   return (
     <div className="src-grid" role="radiogroup" aria-label="Skąd jest ten portfel">
       {BOT_SOURCES.map((s) => (
-        <button key={s.id} type="button" role="radio" aria-checked={value === s.id} className={`src-opt${value === s.id ? ' on' : ''}`} onClick={() => onChange(s.id)}>
-          <SourceIcon id={s.id} size={22} />
+        <button key={s.id} type="button" role="radio" aria-checked={value === s.id} className={`src-opt${value === s.id ? ' on' : ''}`} style={{ '--src-color': s.color } as React.CSSProperties} onClick={() => onChange(s.id)}>
+          <SourceIcon id={s.id} size={40} />
           <span>{s.label}</span>
+          {value === s.id && <span className="src-check">✓</span>}
         </button>
       ))}
     </div>
   );
 }
 
-interface BotRow {
+export interface BotRow {
   key: string;
   kind: WalletKind;
   address: string;
@@ -219,7 +240,7 @@ interface BotRow {
   since: number | null;
 }
 
-function buildRows(account: AccountInfo): BotRow[] {
+export function buildRows(account: AccountInfo): BotRow[] {
   const rows: BotRow[] = [];
   // aplikacja działa na Solanie — portfele EVM nie są pokazywane
   for (const kind of ['solana'] as WalletKind[]) {
@@ -233,12 +254,203 @@ function buildRows(account: AccountInfo): BotRow[] {
   return rows;
 }
 
+/** Logowanie na platformie portfelem bota: klucz do Phantoma (import), potem „Connect wallet” na stronie. */
+const PHANTOM_KEY = 'soldesk.phantomImported';
+function phantomImported(address: string): boolean {
+  try {
+    return (JSON.parse(localStorage.getItem(PHANTOM_KEY) ?? '[]') as string[]).includes(address);
+  } catch {
+    return false;
+  }
+}
+function markPhantomImported(address: string): void {
+  if (phantomImported(address)) return;
+  let list: string[] = [];
+  try {
+    list = JSON.parse(localStorage.getItem(PHANTOM_KEY) ?? '[]') as string[];
+  } catch {
+    /* uszkodzony wpis — zaczynamy od nowa */
+  }
+  localStorage.setItem(PHANTOM_KEY, JSON.stringify([...list, address]));
+}
+/** Platforma, na którą prowadzi „Zaloguj” — źródło bota, a gdy inne/nieustawione: pump.fun. */
+function loginSite(source: string | undefined) {
+  return BOT_SOURCES.find((s) => s.id === source) ?? BOT_SOURCES[0];
+}
+function openLogin(source: string | undefined, address: string): void {
+  const site = loginSite(source);
+  void openExternal(site.site);
+  toast(`Otwieram ${site.label}. W Phantomie wybierz konto ${shortAddr(address)}, potem na stronie: Log in → Phantom.`, 'ok', 9000);
+}
+
+/**
+ * Jedno kliknięcie: otwiera platformę bota. Za pierwszym razem (bot jeszcze nie w Phantomie) pokazuje
+ * okno z importem klucza; Shift+klik zawsze otwiera to okno (np. zmiana platformy).
+ */
+function LoginButton(props: { source: string | undefined; address: string; onSetup: () => void }) {
+  const site = loginSite(props.source);
+  return (
+    <button
+      className="btn btn-sm btn-login"
+      title={`Otwórz ${site.label} i zaloguj się tym portfelem przez Phantom (Shift+klik: import / inna platforma)`}
+      onClick={(e) => (e.shiftKey || !phantomImported(props.address) ? props.onSetup() : openLogin(props.source, props.address))}
+    >
+      <SourceIcon id={site.id} size={16} />
+      Zaloguj ↗
+    </button>
+  );
+}
+
+function PhantomLoginModal(props: { name: string; address: string; source: string | undefined; revealUrl: string; onClose: () => void }) {
+  const preset = BOT_SOURCES.find((s) => s.id === props.source)?.id ?? 'pumpfun';
+  const [platform, setPlatform] = useState<(typeof BOT_SOURCES)[number]['id']>(preset);
+  const [copied, setCopied] = useState(false);
+  const site = BOT_SOURCES.find((s) => s.id === platform)!;
+
+  const copyKey = async () => {
+    const { value } = await api.post<{ value: string }>(props.revealUrl);
+    await navigator.clipboard.writeText(value);
+    setCopied(true);
+    toast('Klucz w schowku — wklej go w Phantomie. Schowek wyczyszczę za 60 s.', 'ok', 8000);
+    // klucz nie powinien zostać w schowku na dłużej
+    setTimeout(() => void navigator.clipboard.writeText('').catch(() => undefined), 60_000);
+  };
+
+  return (
+    <Modal title={`Zaloguj przez Phantom — ${props.name}`} onClose={props.onClose}>
+      <ol className="steps">
+        <li>
+          <b>Skopiuj klucz bota</b>
+          <div className="row" style={{ gap: 8, marginTop: 6 }}>
+            <ActionButton className={copied ? 'btn-sm' : 'btn-sm btn-primary'} onClick={copyKey}>
+              {copied ? 'Skopiowano ✓ — kopiuj ponownie' : 'Kopiuj klucz prywatny'}
+            </ActionButton>
+          </div>
+        </li>
+        <li>
+          <b>Dodaj go do Phantoma</b>
+          <div className="small muted">Phantom → menu kont (lewy górny róg) → Add / Connect Wallet → Import Private Key → wklej klucz (Ctrl+V). Robisz to raz na bota — potem „Zaloguj ↗” od razu otwiera stronę.</div>
+        </li>
+        <li>
+          <b>Zaloguj się na platformie</b>
+          <div className="src-grid" style={{ marginTop: 8 }}>
+            {BOT_SOURCES.map((s) => (
+              <button key={s.id} type="button" className={`src-opt${platform === s.id ? ' on' : ''}`} style={{ '--src-color': s.color } as React.CSSProperties} onClick={() => setPlatform(s.id)}>
+                <SourceIcon id={s.id} size={32} />
+                <span>{s.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="row" style={{ gap: 8, marginTop: 8 }}>
+            <button
+              className="btn btn-sm btn-green"
+              onClick={() => {
+                markPhantomImported(props.address);
+                openLogin(site.id, props.address);
+                props.onClose();
+              }}
+            >
+              Otwórz {site.label} ↗
+            </button>
+          </div>
+          <div className="small muted" style={{ marginTop: 6 }}>
+            Na stronie: Connect / Log in → Phantom → wybierz w Phantomie konto o adresie <span className="mono">{shortAddr(props.address)}</span>.
+          </div>
+        </li>
+      </ol>
+      <div className="warn-text small">Klucz daje pełny dostęp do środków bota — wklejaj go tylko w Phantomie, nigdy na stronie.</div>
+    </Modal>
+  );
+}
+
+/** Login i hasło do pump.fun przypisane do bota: ustawienie, zmiana, podgląd hasła, usunięcie. */
+function BotLoginModal(props: { address: string; title: string; current: BotLogin | null; onChange: (a: AccountInfo) => void; onClose: () => void }) {
+  const { address, current } = props;
+  const [login, setLogin] = useState(current?.login ?? '');
+  const [password, setPassword] = useState('');
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const url = `/api/account/bot-logins/${address}`;
+
+  const save = async () => {
+    props.onChange(await api.put<AccountInfo>(url, { login: login.trim(), ...(password ? { password } : {}) }));
+    toast('Zapisano logowanie pump.fun', 'ok');
+    props.onClose();
+  };
+  const remove = async () => {
+    props.onChange(await api.post<AccountInfo>(`${url}/delete`));
+    toast('Usunięto logowanie pump.fun', 'ok');
+    props.onClose();
+  };
+
+  return (
+    <Modal
+      title={`pump.fun — ${props.title}`}
+      onClose={props.onClose}
+      footer={
+        <>
+          {current &&
+            (confirmDelete ? (
+              <ActionButton className="btn-red" onClick={remove}>
+                Na pewno usuń
+              </ActionButton>
+            ) : (
+              <button className="btn btn-ghost" onClick={() => setConfirmDelete(true)}>
+                Usuń logowanie
+              </button>
+            ))}
+          <span className="grow" />
+          <button className="btn" onClick={props.onClose}>
+            Anuluj
+          </button>
+          <ActionButton className="btn-primary" disabled={!login.trim()} onClick={save}>
+            Zapisz
+          </ActionButton>
+        </>
+      }
+    >
+      <label className="field">
+        <span className="field-label">Login / e-mail</span>
+        <input autoFocus autoComplete="off" spellCheck={false} value={login} onChange={(e) => setLogin(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field-label">Hasło</span>
+        <input
+          type="password"
+          autoComplete="new-password"
+          placeholder={current?.hasPassword ? 'bez zmian — wpisz, żeby zmienić' : ''}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </label>
+      {current?.hasPassword &&
+        (revealed === null ? (
+          <div>
+            <ActionButton className="btn-sm" onClick={async () => setRevealed((await api.post<{ login: string; password: string }>(`${url}/reveal`)).password)}>
+              Pokaż zapisane hasło
+            </ActionButton>
+          </div>
+        ) : (
+          <div className="row" style={{ gap: 6 }}>
+            <input className="mono grow" readOnly value={revealed} />
+            <button className="btn btn-sm" onClick={() => void navigator.clipboard.writeText(revealed).then(() => toast('Skopiowano hasło', 'ok'))}>
+              Kopiuj
+            </button>
+          </div>
+        ))}
+      <div className="small faint">Hasło jest szyfrowane jak klucz portfela.{current ? ` Ostatnia zmiana: ${fmtDateTime(current.updatedAt)}.` : ''}</div>
+    </Modal>
+  );
+}
+
 function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDone: (a: AccountInfo) => void; onClose: () => void }) {
   const kind: WalletKind = 'solana';
   const [source, setSource] = useState<'generate' | 'import'>('generate');
   const [key, setKey] = useState('');
   const [name, setName] = useState('');
   const [origin, setOrigin] = useState<BotSourceId | null>(null);
+  const [pfLogin, setPfLogin] = useState('');
+  const [pfPassword, setPfPassword] = useState('');
   const hasActive = buildRows(account).some((r) => r.kind === kind && r.active);
   const ready = source === 'generate' || (!!key.trim() && !!origin);
 
@@ -253,10 +465,18 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
         ...(source === 'import' ? { privateKey: key } : {}),
       });
     }
+    let account = created.account;
+    if (pfLogin.trim()) {
+      try {
+        account = await api.put<AccountInfo>(`/api/account/bot-logins/${created.address}`, { login: pfLogin.trim(), ...(pfPassword ? { password: pfPassword } : {}) });
+      } catch (e) {
+        toast(`Bot dodany, ale nie zapisano logowania pump.fun: ${(e as Error).message}`, 'warn', 9000);
+      }
+    }
     // bez podanej nazwy: kolejny numer (Bot 1, Bot 2…), zapamiętany na stałe dla tego portfela
     saveName(created.address, name.trim() || `Bot ${Object.keys(loadNames()).length + 1}`);
     saveSource(created.address, source === 'import' ? origin : 'soldesk');
-    onDone(created.account);
+    onDone(account);
     onClose();
     toast(`Dodano bota: ${loadNames()[created.address.toLowerCase()] ?? shortAddr(created.address)}`, 'ok', 7000);
   };
@@ -309,11 +529,18 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
             onChange={(e) => setKey(e.target.value)}
           />
           <div className="small faint">
-            Na pump.fun: ustawienia konta → eksport klucza prywatnego (Export private key). Adres portfela (32–44 znaki) nie zadziała. Nigdy nie wklejaj frazy odzyskiwania (12/24 słowa).
-            Po dodaniu porównaj adres bota z adresem pokazywanym na pump.fun.
+            <KeyHint origin={origin} />
           </div>
         </>
       )}
+      <div className="col" style={{ gap: 6 }}>
+        <span className="field-label">Logowanie pump.fun (opcjonalnie)</span>
+        <div className="grid g2" style={{ gap: 10 }}>
+          <input placeholder="Login / e-mail" autoComplete="off" spellCheck={false} value={pfLogin} onChange={(e) => setPfLogin(e.target.value)} />
+          <input type="password" placeholder="Hasło" autoComplete="new-password" value={pfPassword} onChange={(e) => setPfPassword(e.target.value)} />
+        </div>
+        <span className="small faint">Zapisane przy tym bocie; hasło jest szyfrowane jak klucz portfela.</span>
+      </div>
       {hasActive && (
         <div className="info-box small">
           Nowy bot od razu stanie się <b>aktywny</b>. Obecny aktywny bot przejdzie do rezerwy — jego klucz zostaje, możesz do niego wrócić jednym kliknięciem.
@@ -331,7 +558,7 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
   const [sources, setSources] = useState(loadSources);
   const [editSource, setEditSource] = useState<BotSourceId | null>(null);
   const [adding, setAdding] = useState(false);
-  const [action, setAction] = useState<{ row: BotRow; type: 'key' | 'delete' | 'rename' } | null>(null);
+  const [action, setAction] = useState<{ row: BotRow; type: 'key' | 'delete' | 'rename' | 'login' | 'phantom' } | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [rename, setRename] = useState('');
   const rows = buildRows(account);
@@ -343,6 +570,7 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
     if (r.kind === 'solana') return wallet.address === r.address ? wallet.solBalance : null;
     return wallet.evm?.address?.toLowerCase() === r.address.toLowerCase() ? wallet.evm.nativeBalance : null;
   };
+  const loginOf = (address: string) => (account.botLogins ?? []).find((l) => l.address === address);
   const nameOf = (r: BotRow) => names[r.address.toLowerCase()] ?? `Bot ${r.address.slice(0, 4)}`;
   const close = () => {
     setAction(null);
@@ -406,6 +634,7 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
                           ✎
                         </button>
                         <div className="small faint">{r.active ? 'od' : 'w rezerwie od'} {fmtDateTime(r.since)}</div>
+                        {loginOf(r.address) && <div className="small muted">pump.fun: {loginOf(r.address)!.login}</div>}
                       </span>
                     </div>
                   </td>
@@ -448,6 +677,10 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
                           Ustaw jako aktywny
                         </ActionButton>
                       )}
+                      <LoginButton source={sources[r.address.toLowerCase()]} address={r.address} onSetup={() => setAction({ row: r, type: 'phantom' })} />
+                      <button className="btn btn-sm" title="Login i hasło do pump.fun dla tego bota" onClick={() => setAction({ row: r, type: 'login' })}>
+                        pump.fun
+                      </button>
                       <button className="btn btn-sm" onClick={() => setAction({ row: r, type: 'key' })}>
                         Klucz
                       </button>
@@ -518,6 +751,18 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
           <div className="small faint">Nazwa i źródło są zapisywane w tej przeglądarce.</div>
         </Modal>
       )}
+
+      {action?.type === 'phantom' && (
+        <PhantomLoginModal
+          name={nameOf(action.row)}
+          address={action.row.address}
+          source={sources[action.row.address.toLowerCase()]}
+          revealUrl={action.row.active ? '/api/account/secrets/wallet_private_key/reveal' : `/api/account/wallet-archive/${action.row.archiveId}/reveal`}
+          onClose={close}
+        />
+      )}
+
+      {action?.type === 'login' && <BotLoginModal address={action.row.address} title={nameOf(action.row)} current={loginOf(action.row.address) ?? null} onChange={onChange} onClose={close} />}
 
       {action?.type === 'key' && (
         <Modal title={`Klucz bota ${shortAddr(action.row.address)}`} onClose={close}>
@@ -593,7 +838,7 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
   const [origin, setOrigin] = useState<BotSourceId | null>(null);
   const [label, setLabel] = useState('');
   const [key, setKey] = useState('');
-  const [target, setTarget] = useState<{ wallet: TradingWallet; action: 'reveal' | 'delete' | 'rename' } | null>(null);
+  const [target, setTarget] = useState<{ wallet: TradingWallet; action: 'reveal' | 'delete' | 'rename' | 'phantom' } | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [rename, setRename] = useState('');
   const list = (account.tradingWallets ?? []).filter((w) => w.kind === 'solana');
@@ -718,6 +963,7 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
                         >
                           {w.enabled ? 'Wyłącz' : 'Włącz'}
                         </ActionButton>
+                        <LoginButton source={sources[w.address.toLowerCase()]} address={w.address} onSetup={() => setTarget({ wallet: w, action: 'phantom' })} />
                         <button className="btn btn-sm" onClick={() => setTarget({ wallet: w, action: 'reveal' })}>
                           Klucz
                         </button>
@@ -785,7 +1031,9 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />
-              <div className="small faint">Na pump.fun: ustawienia konta → eksport klucza prywatnego. Adres portfela (32–44 znaki) nie zadziała. Nigdy nie wklejaj frazy odzyskiwania.</div>
+              <div className="small faint">
+                <KeyHint origin={origin} />
+              </div>
             </>
           )}
         </Modal>
@@ -816,6 +1064,15 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
         </Modal>
       )}
 
+      {target?.action === 'phantom' && (
+        <PhantomLoginModal
+          name={target.wallet.label || `Portfel #${target.wallet.id}`}
+          address={target.wallet.address}
+          source={sources[target.wallet.address.toLowerCase()]}
+          revealUrl={`/api/account/trading-wallets/${target.wallet.id}/reveal`}
+          onClose={close}
+        />
+      )}
       {target?.action === 'reveal' && (
         <Modal title={`Klucz portfela ${shortAddr(target.wallet.address)}`} onClose={close}>
           {revealed === null ? (

@@ -75,7 +75,55 @@ export class AccountService {
       secrets: SECRET_NAMES.map((name) => ({ name, isSet: meta.has(name), updatedAt: meta.get(name) ?? null })),
       archivedWallets: this.repo.listArchivedWallets(),
       tradingWallets: this.repo.listTradingWallets(),
+      botLogins: this.repo.listBotLogins(),
     };
+  }
+
+  /** Wszystkie adresy portfeli w panelu (bot, rezerwa, portfele handlowe) — do rozpoznawania własnych transakcji. */
+  ownAddresses(): Set<string> {
+    const p = this.repo.getAccount();
+    const out = new Set<string>();
+    if (p.walletAddress) out.add(p.walletAddress);
+    if (p.evmWalletAddress) out.add(p.evmWalletAddress);
+    for (const w of this.repo.listArchivedWallets()) out.add(w.address);
+    for (const w of this.repo.listTradingWallets()) out.add(w.address);
+    return out;
+  }
+
+  // ---------- logowanie pump.fun przypisane do bota ----------
+
+  private assertKnownWallet(address: string): void {
+    const profile = this.repo.getAccount();
+    const known =
+      profile.walletAddress === address ||
+      this.repo.listArchivedWallets().some((w) => w.address === address) ||
+      this.repo.listTradingWallets().some((w) => w.address === address);
+    if (!known) throw new UserError('Nie ma takiego portfela w panelu', 404);
+  }
+
+  /** Zapis loginu pump.fun; hasło szyfrowane. Puste hasło = bez zmiany, gdy wpis już istnieje. */
+  setBotLogin(address: string, input: { login: string; password?: string }): AccountInfo {
+    this.assertKnownWallet(address);
+    const login = input.login.trim();
+    if (!login) throw new UserError('Podaj login do pump.fun');
+    const password = input.password ?? '';
+    const ct = password ? this.vault.encrypt(password, `pumpfun_password:${address}`) : this.repo.getBotLoginPassword(address);
+    this.repo.setBotLogin(address, login, ct);
+    logger.info({ address }, 'zapisano login pump.fun bota');
+    return this.get();
+  }
+
+  async revealBotLogin(address: string): Promise<{ login: string; password: string }> {
+    const entry = this.repo.listBotLogins().find((l) => l.address === address);
+    if (!entry) throw new UserError('Ten bot nie ma zapisanego logowania', 404);
+    const ct = this.repo.getBotLoginPassword(address);
+    logger.warn({ address }, 'podgląd hasła pump.fun bota');
+    return { login: entry.login, password: ct ? this.vault.decrypt(ct, `pumpfun_password:${address}`) : '' };
+  }
+
+  deleteBotLogin(address: string): AccountInfo {
+    this.repo.deleteBotLogin(address);
+    return this.get();
   }
 
   // ---------- dodatkowe portfele handlowe ----------

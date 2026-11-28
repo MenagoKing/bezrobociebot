@@ -1,4 +1,4 @@
-import type { BotSnapshot, BotState, Order, SessionRecord } from '../../../shared/types.ts';
+import type { AppSettings, BotSnapshot, BotState, FlowSummary, MarketAnalysis, MarketSnapshot, Order, Position, SessionRecord, SessionStats } from '../../../shared/types.ts';
 import type { SettingsService } from '../config/settingsService.ts';
 import type { RiskManager, WalletBalance } from '../coordinator/riskManager.ts';
 import type { ErrorMonitor } from '../core/errorMonitor.ts';
@@ -10,7 +10,7 @@ import type { MarketService } from '../market/marketService.ts';
 import type { StatsService } from '../services/statsService.ts';
 import type { OrderQueue } from './orderQueue.ts';
 import { StateMachine } from './stateMachine.ts';
-import { evaluateEntry, evaluateExit, positionPnlPct } from './strategy.ts';
+import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
 
 export interface EngineDeps {
   bus: EventBus;
@@ -44,6 +44,11 @@ export class BotEngine {
   private lastSignal: string | null = null;
   private watchingSince: number | null = null;
   private lastEvaluationAt: number | null = null;
+  /** Kontra: transakcje do tej chwili już „wykorzystane” przez reakcję bota (żeby jedna fala nie dała kilku zleceń) */
+  private flowConsumedTs = 0;
+  /** tryb cichego rynku (Kontra) — pamiętany między ocenami dla histerezy */
+  private flowQuiet = false;
+  private flow: FlowSummary | null = null;
 
   constructor(deps: EngineDeps) {
     this.d = deps;
@@ -64,7 +69,16 @@ export class BotEngine {
       watchingSince: this.watchingSince,
       lastEvaluationAt: this.lastEvaluationAt,
       lastSignal: this.lastSignal,
+      flow: this.flow,
     };
+  }
+
+  /** Publikuje podsumowanie przepływu tylko, gdy coś się zmieniło (bez znacznika czasu). */
+  private setFlow(flow: FlowSummary | null): void {
+    const key = (f: FlowSummary | null) => (f ? JSON.stringify({ ...f, updatedAt: 0 }) : '');
+    if (key(flow) === key(this.flow)) return;
+    this.flow = flow;
+    this.publish();
   }
 
   get state(): BotState {
@@ -100,6 +114,9 @@ export class BotEngine {
     this.lastError = null;
     this.watchingSince = Date.now();
     this.lastBuyAt = this.d.repo.listTrades({ sessionId, limit: 50 }).find((t) => t.side === 'buy')?.ts ?? null;
+    this.flowConsumedTs = 0;
+    this.flowQuiet = false;
+    this.flow = null;
     this.settle('start sesji');
     this.schedule();
   }
@@ -111,6 +128,7 @@ export class BotEngine {
     this.paused = false;
     this.watchingSince = null;
     this.lastSignal = null;
+    this.flow = null;
     this.go('IDLE', 'koniec sesji');
   }
 
@@ -244,6 +262,9 @@ export class BotEngine {
       return;
     }
 
+    if (cfg.trading.entryMode === 'counterflow') return this.evaluateFlow({ sid, session, cfg, snapshot, analysis, open, stats: st, now });
+    this.setFlow(null);
+
     let exits = 0;
     for (const p of open) {
       const reason = evaluateExit({ position: p, priceSol: price, analysis, now, cfg: cfg.trading });
@@ -272,5 +293,95 @@ export class BotEngine {
     queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
     const where = check.walletId ? ` z portfela #${check.walletId}` : '';
     this.setSignal(`sygnał kupna ${decision.usd.toFixed(2)} USD${where} (${analysis?.scenario})`);
+  }
+
+  /**
+   * Taktyka Kontra: bot patrzy na ostatnie transakcje na rynku (wszystkie, także z portfeli tego panelu). Fala sprzedaży → kupno losowej kwoty,
+   * fala kupna → sprzedaż najbardziej zyskownej pozycji. TP/SL każdej pozycji liczone na bieżąco ze zmienności i kosztów.
+   */
+  private evaluateFlow(c: { sid: number; session: SessionRecord; cfg: AppSettings; snapshot: MarketSnapshot; analysis: MarketAnalysis | null; open: Position[]; stats: SessionStats; now: number }): void {
+    const { market, queue, risk } = this.d;
+    const { sid, session, cfg, snapshot, analysis, open, now } = c;
+    const t = cfg.trading;
+    const trades = market.trades;
+    const price = snapshot.priceSol;
+    const tradesMaxAge = Math.max(cfg.risk.maxDataAgeSeconds, 75);
+    const tradesFresh = market.tradesFresh(tradesMaxAge);
+    // cichy rynek: mało transakcji od zwykłego progu → niższe progi, dłuższe okno, ciaśniejszy TP (bez świeżych danych tryb się nie zmienia)
+    const activity = flowActivity(trades, now, t);
+    if (tradesFresh) this.flowQuiet = isQuietMarket(activity, t, this.flowQuiet);
+    const quiet = this.flowQuiet;
+    const fc = flowConfig(t, quiet);
+    const levels = (costSol: number) => dynamicLevels({ analysis, trades, now, cfg: t, timeframeSec: cfg.analysis.timeframeSec, costSol, quiet });
+    const levelsFor = (p: Position) => levels(p.costSol);
+    const flow = readFlow(trades, { now, consumedTs: this.flowConsumedTs, cfg: fc });
+
+    // poziomy „typowej” pozycji do pokazania w panelu: średnia otwartych albo środek przedziału kwot
+    const refCost = open.length ? open.reduce((a, p) => a + p.costSol, 0) / open.length : (t.minTradeUsd + t.maxTradeUsd) / 2 / Math.max(1e-9, snapshot.solUsd);
+    const ref = levels(refCost);
+    this.setFlow({
+      windowSec: fc.flowWindowSeconds,
+      quiet,
+      activity,
+      minTradeUsd: fc.flowMinTradeUsd,
+      triggerCount: fc.flowTriggerCount,
+      sells: flow.sells,
+      buys: flow.buys,
+      sellUsd: flow.sellUsd,
+      buyUsd: flow.buyUsd,
+      signal: flow.signal,
+      trigger: flow.trigger,
+      streak: flow.streak,
+      takeProfitPct: ref.takeProfitPct,
+      stopLossPct: ref.stopLossPct,
+      volatilityPct: ref.volatilityPct,
+      consumedTs: this.flowConsumedTs,
+      updatedAt: now,
+    });
+
+    // 1. dynamiczne TP/SL, twardy SL, maks. czas trzymania
+    let exits = 0;
+    for (const p of open) {
+      const reason = evaluateFlowExit({ position: p, priceSol: price, levels: levelsFor(p), now, cfg: t });
+      if (reason) {
+        queue.enqueue({ sessionId: sid, side: 'sell', positionId: p.id, reason });
+        exits++;
+      }
+    }
+    if (exits) return this.setSignal(`wyjście z ${exits} poz. (TP +${ref.takeProfitPct}% / SL −${ref.stopLossPct}%)`);
+
+    // GeckoTerminal trzyma transakcje w cache ~30 s, więc pobieramy je rzadziej niż cenę — stąd szerszy próg świeżości
+    if (!tradesFresh) return this.setSignal('czekam na świeże transakcje z rynku');
+
+    // 2. rynek kupuje → sprzedaj jedną pozycję, która po kosztach jest na plusie
+    if (flow.signal === 'sell') {
+      const pick = pickFlowExit({ positions: open, priceSol: price, now, cfg: t, levelsFor });
+      if (pick) {
+        this.flowConsumedTs = flow.newestTs;
+        const n = flow.trigger === 'streak' && flow.streak ? flow.streak.count : flow.buys;
+        queue.enqueue({ sessionId: sid, side: 'sell', positionId: pick.id, reason: `strategy:exit:counterflow:${n}_buys` });
+        return this.setSignal(`${flowTriggerText(flow)} → sprzedaję pozycję #${pick.id}`);
+      }
+      return this.setSignal(open.length ? `${flowTriggerText(flow)}, ale żadna pozycja nie jest na plusie po kosztach — trzymam` : `${flowTriggerText(flow)} — nie mam pozycji do sprzedania`);
+    }
+
+    // 3. rynek sprzedaje → kup losową kwotę
+    const decision = evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: fc });
+    if (decision.action === 'skip') return this.setSignal(flow.signal === 'buy' ? `${flowTriggerText(flow)}, ale nie kupuję — ${decision.reason}` : decision.reason);
+    const check = risk.checkBuyOnWallets({
+      session,
+      usd: decision.usd,
+      solUsd: snapshot.solUsd,
+      stats: c.stats,
+      openPositions: open,
+      wallets: this.d.getWallets(session),
+      manual: false,
+    });
+    if (!check.ok) return this.setSignal(`${flowTriggerText(flow)}, ale nie kupuję — ${check.reason}`);
+    this.lastBuyAt = now;
+    this.flowConsumedTs = flow.newestTs;
+    queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
+    const where = check.walletId ? ` z portfela #${check.walletId}` : '';
+    this.setSignal(`${flowTriggerText(flow)} → kupno ${decision.usd.toFixed(2)} USD${where}`);
   }
 }

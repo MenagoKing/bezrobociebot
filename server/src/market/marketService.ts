@@ -1,13 +1,4 @@
-import type {
-  Candle,
-  DataSource,
-  FeedHealth,
-  MarketAnalysis,
-  MarketSnapshot,
-  TokenInfo,
-  TokenPreview,
-  TokenSearchResult,
-} from '../../../shared/types.ts';
+import type { Candle, DataSource, FeedHealth, FlowTrade, MarketAnalysis, MarketSnapshot, TokenInfo, TokenPreview, TokenSearchResult } from '../../../shared/types.ts';
 import type { SettingsService } from '../config/settingsService.ts';
 import type { ErrorMonitor } from '../core/errorMonitor.ts';
 import type { EventBus } from '../core/eventBus.ts';
@@ -48,6 +39,14 @@ export class MarketService {
   /** ceny z feedu (co marketPollMs) — z nich powstają świece sekundowe na wykresie */
   private ticks: Tick[] = [];
   private chart!: ChartCandles;
+  /** ostatnie transakcje rynku (taktyka Kontra), najnowsze na końcu, maks. ~15 min */
+  trades: FlowTrade[] = [];
+  private tradeIds = new Set<string>();
+  private tradeTimer: NodeJS.Timeout | null = null;
+  private tradesAt = 0;
+  private tradeErrors = 0;
+  private ownWallets: () => Set<string> = () => new Set();
+  private botTxs: () => Set<string> = () => new Set();
 
   private bus: EventBus;
   private settings: SettingsService;
@@ -75,6 +74,21 @@ export class MarketService {
         void this.reloadCandles();
       }
     });
+  }
+
+  /** Adresy portfeli tego panelu — ich transakcje są oznaczane jako własne (tylko do pokazania w panelu; bot liczy je jak każde inne). */
+  /** Podpisy transakcji wykonanych przez bota — takie transakcje nie liczą się do sygnału Kontry. */
+  setBotTxs(fn: () => Set<string>): void {
+    this.botTxs = fn;
+  }
+
+  setOwnWallets(fn: () => Set<string>): void {
+    this.ownWallets = fn;
+  }
+
+  /** Czy feed transakcji jest świeży (ostatnie udane pobranie nie starsze niż maxAgeSec). */
+  tradesFresh(maxAgeSec: number): boolean {
+    return this.tradesAt > 0 && Date.now() - this.tradesAt <= maxAgeSec * 1000;
   }
 
   providerFor(source: DataSource): MarketProvider {
@@ -115,10 +129,7 @@ export class MarketService {
     const token = await this.resolve(input, source);
     const provider = this.providerFor(source);
     const { analysis: cfg } = this.settings.get();
-    const [snapshot, candles] = await Promise.all([
-      provider.fetchSnapshot(token).catch(() => null),
-      provider.fetchCandles(token, cfg.timeframeSec, Math.max(cfg.lookbackCandles * 3, 200)).catch(() => null),
-    ]);
+    const [snapshot, candles] = await Promise.all([provider.fetchSnapshot(token).catch(() => null), provider.fetchCandles(token, cfg.timeframeSec, Math.max(cfg.lookbackCandles * 3, 200)).catch(() => null)]);
     const bars = candles ?? [];
     this.chart.seed(token.address, cfg.timeframeSec, bars);
     const analysis = bars.length ? analyze(bars, cfg, snapshot?.liquidityUsd ?? token.liquidityUsd) : null;
@@ -135,17 +146,26 @@ export class MarketService {
     this.snapshot = null;
     this.analysis = null;
     this.ticks = [];
+    this.trades = [];
+    this.tradeIds.clear();
+    this.tradesAt = 0;
     await this.refreshCandles(gen);
     await this.poll(gen);
     this.scheduleCandles(gen);
+    void this.pollTrades(gen);
   }
 
   stop(): void {
     this.generation++;
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.candleTimer) clearTimeout(this.candleTimer);
+    if (this.tradeTimer) clearTimeout(this.tradeTimer);
     this.pollTimer = null;
     this.candleTimer = null;
+    this.tradeTimer = null;
+    this.trades = [];
+    this.tradeIds.clear();
+    this.tradesAt = 0;
     this.provider = null;
     this.token = null;
     this.snapshot = null;
@@ -226,6 +246,56 @@ export class MarketService {
         this.pollTimer = setTimeout(() => void this.poll(gen), system.marketPollMs * (this.feed.consecutiveErrors ? backoff : 1));
       }
     }
+  }
+
+  /**
+   * Transakcje rynku — pobierane tylko, gdy bot używa taktyki Kontra (oszczędza limit GeckoTerminal ~30 zapytań/min,
+   * wspólny ze świecami). Dane rzeczywiste tuż po wygaśnięciu cache odpowiedzi (GeckoTerminal ~30 s), symulator co 2 s.
+   */
+  private async pollTrades(gen: number): Promise<void> {
+    if (!this.token || !this.provider || gen !== this.generation) return;
+    const { trading } = this.settings.get();
+    const live = this.provider.source === 'live';
+    let delay = live ? 5000 : 2000;
+    if (trading.entryMode === 'counterflow' && this.provider.fetchTrades) {
+      try {
+        // tryb cichego rynku liczy mniejsze transakcje, więc pobieramy od niższego z progów
+        const minUsd = trading.flowQuietEnabled ? Math.min(trading.flowMinTradeUsd, trading.flowQuietMinTradeUsd) : trading.flowMinTradeUsd;
+        const batch = await this.provider.fetchTrades(this.token, minUsd);
+        if (gen !== this.generation) return;
+        if (batch) {
+          if (batch.nextPollMs) delay = batch.nextPollMs;
+          const own = this.ownWallets();
+          const botTx = this.botTxs();
+          const fresh: FlowTrade[] = [];
+          for (const t of batch.trades) {
+            if (this.tradeIds.has(t.id)) continue;
+            this.tradeIds.add(t.id);
+            fresh.push({ ...t, own: own.has(t.wallet), bot: !!t.tx && botTx.has(t.tx) });
+          }
+          fresh.sort((a, b) => a.ts - b.ts);
+          const first = this.tradesAt === 0;
+          this.trades.push(...fresh);
+          this.trades.sort((a, b) => a.ts - b.ts);
+          const cutoff = Date.now() - 15 * 60_000;
+          if (this.trades.length && this.trades[0]!.ts < cutoff) {
+            const keep = this.trades.filter((t) => t.ts >= cutoff);
+            for (const t of this.trades) if (t.ts < cutoff) this.tradeIds.delete(t.id);
+            this.trades = keep;
+          }
+          if (this.trades.length > 2000) this.trades.splice(0, this.trades.length - 2000);
+          this.tradesAt = Date.now();
+          this.tradeErrors = 0;
+          if (first || fresh.length) this.bus.emit('market.trades', { trades: first ? this.trades.slice(-60) : fresh.slice(-60), replace: first });
+        }
+      } catch (err) {
+        this.errors.record('market.trades', err, { level: 'warn', throttleMs: 120_000 });
+        // limit GeckoTerminal (429) albo awaria: coraz dłuższa przerwa (do 16× podstawy), potem powrót do normy
+        this.tradeErrors = Math.min(4, this.tradeErrors + 1);
+        delay *= 2 ** this.tradeErrors;
+      }
+    }
+    if (gen === this.generation) this.tradeTimer = setTimeout(() => void this.pollTrades(gen), delay);
   }
 
   private runAnalysis(force: boolean): void {

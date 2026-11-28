@@ -1,4 +1,13 @@
-import type { Candle, DataSource, MarketSnapshot, TokenInfo } from '../../../shared/types.ts';
+import type { Candle, DataSource, FlowTrade, MarketSnapshot, TokenInfo } from '../../../shared/types.ts';
+
+/** Transakcja ze źródła danych — bez oznaczenia „własna” (to dokłada MarketService). */
+export type RawTrade = Omit<FlowTrade, 'own'>;
+
+/** Paczka transakcji; nextPollMs = kiedy źródło będzie miało nowsze dane (np. koniec cache odpowiedzi). */
+export interface TradesBatch {
+  trades: RawTrade[];
+  nextPollMs?: number;
+}
 
 export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 export const EVM_NATIVE = '0x0000000000000000000000000000000000000000';
@@ -12,6 +21,8 @@ export interface MarketProvider {
   fetchCandles(token: TokenInfo, timeframeSec: number, limit: number): Promise<Candle[] | null>;
   /** Kurs waluty natywnej sieci w USD (SOL, ETH, BNB…). */
   getNativeUsd(chain: string): Promise<number>;
+  /** Ostatnie transakcje na puli (od kwoty minUsd), najnowsze pierwsze; null = źródło tego nie obsługuje. */
+  fetchTrades?(token: TokenInfo, minUsd: number): Promise<TradesBatch | null>;
 }
 
 const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;

@@ -95,8 +95,17 @@ export function reasonLabel(reason: string): string {
     'strategy:exit:hard_stop_loss': 'Twardy stop loss',
     'strategy:exit:trailing_stop': 'Trailing stop',
     'strategy:exit:max_hold_time': 'Maks. czas trzymania',
+    'strategy:exit:dynamic_take_profit': 'Take profit (dynamiczny)',
+    'strategy:exit:dynamic_stop_loss': 'Stop loss (dynamiczny)',
   };
   if (map[reason]) return map[reason];
+  const flow = /^strategy:(entry|exit):counterflow:(\d+)_(sells|buys)$/.exec(reason);
+  if (flow) {
+    const n = Number(flow[2]);
+    const few = n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14);
+    const word = flow[1] === 'entry' ? (n === 1 ? 'sprzedaż' : few ? 'sprzedaże' : 'sprzedaży') : n === 1 ? 'kupno' : few ? 'kupna' : 'kupien';
+    return `Kontra: ${n} ${word} na rynku`;
+  }
   if (reason.startsWith('strategy:entry:')) return `Strategia: ${reason.slice(15).replace(/_/g, ' ').toLowerCase()}`;
   if (reason.startsWith('strategy:exit:scenario_')) return `Wyjście: ${reason.slice(23).replace(/_/g, ' ').toLowerCase()}`;
   return reason;

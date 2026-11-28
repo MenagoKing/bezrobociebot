@@ -43,6 +43,9 @@ export function createApp(opts: { dbFile?: string } = {}) {
   const chains = new ChainRegistry(settings);
   const evmClients = new EvmClients(chains);
   const market = new MarketService(bus, settings, errors, chains);
+  market.setOwnWallets(() => account.ownAddresses());
+  // ostatnie transakcje bota (live: podpisy w sieci) — Kontra nie reaguje na własne zlecenia, nawet na cichym rynku
+  market.setBotTxs(() => new Set(repo.listTrades({ limit: 500 }).flatMap((t) => (t.txSignature ? [t.txSignature] : []))));
   const stats = new StatsService(repo, market);
   const ledger = new Ledger(repo);
 

@@ -1,6 +1,6 @@
 import type { Candle, MarketSnapshot, Scenario, TokenInfo } from '../../../shared/types.ts';
 import { CandleSeries } from './candles.ts';
-import type { MarketProvider } from './provider.ts';
+import type { MarketProvider, RawTrade, TradesBatch } from './provider.ts';
 
 /** Parametry reżimów na sekundę: dryf i zmienność log-ceny, mnożnik wolumenu. */
 const REGIMES: Record<Scenario, { drift: number; vol: number; volume: number }> = {
@@ -42,6 +42,9 @@ interface SimState {
   regimeUntil: number;
   series: CandleSeries;
   volumeLog: { t: number; v: number; buy: boolean }[];
+  /** pojedyncze transakcje „innych traderów” (do taktyki Kontra), ostatnie ~15 min */
+  tradeLog: RawTrade[];
+  tradeSeq: number;
 }
 
 /**
@@ -73,7 +76,12 @@ export class SimulatedMarketProvider implements MarketProvider {
     if (existing) return this.withPrice(existing);
     const rng = mulberry32(hash(address));
     const name = `${ADJ[Math.floor(rng() * ADJ.length)]} ${NOUN[Math.floor(rng() * NOUN.length)]}`;
-    const symbol = (name.split(' ').map((w) => w.slice(0, 2)).join('') + address.slice(0, 2)).toUpperCase();
+    const symbol = (
+      name
+        .split(' ')
+        .map((w) => w.slice(0, 2))
+        .join('') + address.slice(0, 2)
+    ).toUpperCase();
     const token: TokenInfo = {
       address,
       chain,
@@ -99,6 +107,8 @@ export class SimulatedMarketProvider implements MarketProvider {
       regimeUntil: 0,
       series: new CandleSeries(15, 1200), // baza 15 s → przeliczalna na 15/30/60/300 s…
       volumeLog: [],
+      tradeLog: [],
+      tradeSeq: 0,
     };
     this.states.set(address, state);
     this.advance(state, Date.now());
@@ -150,9 +160,18 @@ export class SimulatedMarketProvider implements MarketProvider {
       st.priceUsd = Math.max(1e-9, st.priceUsd * Math.exp(ret));
       const volume = (0.5 + st.rng()) * 2.5 * p.volume * (1 + Math.abs(ret) * 400);
       st.volumeLog.push({ t: st.simTime, v: volume, buy: ret >= 0 });
+      // pojedyncze transakcje: zwykle ~0–2 na sekundę, kierunek zgodny z ruchem ceny częściej niż przeciwny
+      const n = st.rng() < 0.35 * p.volume ? 1 + Math.floor(st.rng() * 2) : 0;
+      for (let k = 0; k < n; k++) {
+        const buy = st.rng() < (ret >= 0 ? 0.65 : 0.35);
+        const usd = Math.round(Math.exp(this.gauss(st.rng) * 1.1 + 0.6) * 100) / 100; // log-normalnie, mediana ~1,8 USD
+        st.tradeLog.push({ id: `sim-${++st.tradeSeq}`, ts: st.simTime, side: buy ? 'buy' : 'sell', usd, priceUsd: st.priceUsd, wallet: `sim-wallet-${Math.floor(st.rng() * 500)}` });
+      }
       st.series.ingestTick(st.simTime, st.priceUsd, volume);
     }
     if (steps >= maxSteps) st.simTime = until;
+    const tradeCutoff = st.simTime - 15 * 60_000;
+    if (st.tradeLog.length && st.tradeLog[0]!.ts < tradeCutoff) st.tradeLog = st.tradeLog.filter((t) => t.ts >= tradeCutoff);
     const cutoff = st.simTime - 86_400_000;
     if (st.volumeLog.length > 100_000 || (st.volumeLog[0] && st.volumeLog[0].t < cutoff)) {
       st.volumeLog = st.volumeLog.filter((x) => x.t >= cutoff);
@@ -186,6 +205,19 @@ export class SimulatedMarketProvider implements MarketProvider {
       priceChange5mPct: (st.priceUsd / price5mAgo - 1) * 100,
       priceChange1hPct: (st.priceUsd / price1hAgo - 1) * 100,
     };
+  }
+
+  /** Ostatnie transakcje symulacji (najnowsze pierwsze, maks. 300 — jak GeckoTerminal). Czas symulacji = czas rzeczywisty. */
+  async fetchTrades(token: TokenInfo, minUsd: number): Promise<TradesBatch> {
+    const st = await this.ensure(token);
+    this.advance(st, Date.now());
+    const offset = Date.now() - st.simTime;
+    const out: RawTrade[] = [];
+    for (let i = st.tradeLog.length - 1; i >= 0 && out.length < 300; i--) {
+      const t = st.tradeLog[i]!;
+      if (t.usd >= minUsd) out.push({ ...t, ts: t.ts + offset });
+    }
+    return { trades: out };
   }
 
   async fetchCandles(token: TokenInfo, timeframeSec: number, limit: number): Promise<Candle[] | null> {

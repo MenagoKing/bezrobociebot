@@ -71,6 +71,7 @@ z trybem symulacji (paper) jako domyślnym i trybem live przez agregator Jupiter
 | `orders` | kolejka: `id`, `session_id`, `side`, `value_sol`, `position_id`, `reason`, `status` (`pending/executing/filled/failed/cancelled`), `attempts`, `next_attempt_at`, `error`, `tx_signature`, `trade_id` |
 | `equity_snapshots` | `session_id`, `ts`, `balance_sol`, `positions_value_sol`, `equity_sol`, `equity_usd`, `sol_usd` |
 | `callout_templates`, `callouts` | nieużywane — zostały po usuniętym Callout Managerze (migracja 1 bez zmian) |
+| `callout_snippets` | własne szablony tekstu z zakładki Callout: `id`, `name`, `body`, `created_at`, `updated_at` |
 | `errors` | `id`, `ts`, `level`, `source`, `message`, `context`, `acknowledged` |
 | `admin`, `auth_sessions` | nieużywane — zostały po usuniętym logowaniu (migracja bez zmian) |
 

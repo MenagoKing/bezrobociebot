@@ -31,6 +31,37 @@ const GROUPS: FieldGroup[] = [
   },
 ];
 
+/** Taktyka Kontra: wejścia i wyjścia z przepływu transakcji, TP/SL wylicza bot — bez scenariuszy i stałych progów. */
+const FLOW_GROUPS: FieldGroup[] = [
+  {
+    title: 'Co bot obserwuje',
+    fields: [
+      { key: 'flowMinTradeUsd', label: 'Licz transakcje od', type: 'number', unit: 'USD', step: 0.5, min: 0, help: 'Mniejsze transakcje są pomijane (liczone są wszystkie, także z Twoich portfeli)' },
+      { key: 'flowWindowSeconds', label: 'Okno obserwacji', type: 'number', unit: 's', step: 10, min: 5, help: 'Brane są transakcje z ostatnich N sekund' },
+      { key: 'flowTriggerCount', label: 'Reakcja po', type: 'number', unit: 'transakcjach', step: 1, min: 1, help: 'Np. 3 = trzy sprzedaże z rzędu → kupno, trzy kupna z rzędu → sprzedaż' },
+      { key: 'flowDominance', label: 'Przewaga strony', type: 'number', unit: '×', step: 0.1, min: 1, help: 'Druga reguła: w oknie obrót jednej strony tyle razy większy niż drugiej (też daje sygnał)' },
+    ],
+  },
+  {
+    title: 'Cichy rynek',
+    fields: [
+      { key: 'flowQuietEnabled', label: 'Tryb cichego rynku', type: 'toggle', help: 'Przy małym ruchu bot sam obniża progi i bierze mniejszy zysk; gdy ruch wraca — normalne progi' },
+      { key: 'flowQuietBelowTrades', label: 'Cicho, gdy mniej niż', type: 'number', unit: 'transakcji', step: 1, min: 1, help: 'Transakcji od zwykłego progu kwoty w oknie poniżej' },
+      { key: 'flowQuietWindowSeconds', label: 'Okno na cichym rynku', type: 'number', unit: 's', step: 30, min: 5, help: 'W nim bot sprawdza ruch i szuka serii' },
+      { key: 'flowQuietMinTradeUsd', label: 'Licz wtedy transakcje od', type: 'number', unit: 'USD', step: 0.1, min: 0 },
+      { key: 'flowQuietTriggerCount', label: 'Reakcja wtedy po', type: 'number', unit: 'transakcjach', step: 1, min: 1, help: 'Z rzędu po jednej stronie' },
+    ],
+  },
+  {
+    title: 'Pozycje',
+    fields: [
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'minHoldSeconds', label: 'Min. czas trzymania', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'maxHoldSeconds', label: 'Maks. czas trzymania', type: 'number', unit: 's', step: 30, min: 0, help: '0 = bez limitu' },
+    ],
+  },
+];
+
 /** Edycja jednej taktyki Playzone. Gdy taktyka jest aktywna, zapis od razu zmienia zachowanie bota. */
 function TacticEditor({ tactic }: { tactic: Tactic }) {
   const trading = useStore((s) => s.settings.trading);
@@ -96,8 +127,18 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
       }
     >
       <div className="st-desc muted">{tactic.desc}</div>
-      {error && <div className="err-box" style={{ marginBottom: 12 }}>{error}</div>}
-      {GROUPS.map((g) => (
+      {error && (
+        <div className="err-box" style={{ marginBottom: 12 }}>
+          {error}
+        </div>
+      )}
+      {draft.entryMode === 'counterflow' && (
+        <div className="info-box small" style={{ marginBottom: 12 }}>
+          Take profit i stop loss bot wylicza sam przy każdej ocenie: ze zmienności ceny (świece albo rozrzut cen ostatnich transakcji) i kosztów wyjścia (prowizja, poślizg, opłata sieci). TP zawsze pokrywa koszty, a na
+          cichym rynku jest ciaśniejszy (maks. 12%). Twardy stop loss z Ustawień działa niezależnie.
+        </div>
+      )}
+      {(draft.entryMode === 'counterflow' ? FLOW_GROUPS : GROUPS).map((g) => (
         <div className="form-section" key={g.title}>
           <h4>{g.title}</h4>
           <div className="form-grid">
@@ -138,7 +179,7 @@ export function Strategy() {
         <ActionButton className="btn-lg" onClick={() => api.post('/api/settings/tactics/reset')} success="Przywrócono domyślne taktyki">
           Przywróć domyślne taktyki
         </ActionButton>
-        <span className="small muted">Przywraca wartości obu taktyk. Nie zmienia aktualnie używanych ustawień bota.</span>
+        <span className="small muted">Przywraca wartości wszystkich taktyk. Nie zmienia aktualnie używanych ustawień bota.</span>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { api } from '../api.ts';
 import { TimeframeChart } from '../components/charts.tsx';
 import { ConfirmModal, Panel } from '../components/ui.tsx';
 import { ExtLink } from '../components/ExtLink.tsx';
+import { FlowPanel } from '../components/FlowPanel.tsx';
 import { Playzone } from '../components/Playzone.tsx';
 import { chainName, tokenLinks } from '../chains.ts';
 import { fmtCompact, fmtPct, fmtPrice, fmtTime, pnlClass, shortAddr } from '../format.ts';
@@ -339,6 +340,7 @@ function Setup() {
               setPhrase,
               liveEnabled: meta.liveTradingEnabled,
               confirmPhrase: meta.liveConfirmPhrase,
+              snapshot,
               onStart: start,
             }}
           />
@@ -398,14 +400,23 @@ function Live() {
   return (
     <>
       <Dashboard
-        chartHead={token && <TokenHeader token={token} snapshot={snapshot} actions={
-              <>
-                <span className="faint">sesja #{session.id}</span>
-                <StopSessionButton />
-              </>
-            } />}
+        chartHead={
+          token && (
+            <TokenHeader
+              token={token}
+              snapshot={snapshot}
+              actions={
+                <>
+                  <span className="faint">sesja #{session.id}</span>
+                  <StopSessionButton />
+                </>
+              }
+            />
+          )
+        }
       />
       <Playzone />
+      <FlowPanel />
     </>
   );
 }

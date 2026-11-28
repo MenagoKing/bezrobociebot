@@ -52,7 +52,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       bot: engine.snapshot(),
       session,
       token: session ? repo.getSessionToken(session.id) : null,
-      market: { snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed },
+      market: { snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed, flow: market.trades.slice(-60) },
       positions: session ? stats.withMarks(repo.listOpenPositions(session.id), market.snapshot?.priceSol, solUsd) : [],
       trades: repo.listTrades({ limit: 100 }),
       orders: session ? repo.listOrders({ sessionId: session.id, limit: 50 }) : [],
@@ -166,6 +166,24 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ok: true };
   });
 
+  // ---------- własne szablony calloutów (tylko zapis tekstu; publikuje użytkownik ręcznie) ----------
+  // szablon to sama treść; nazwa jest opcjonalna (panel jej nie pokazuje)
+  const calloutTemplate = z.object({ name: z.string().trim().max(60).default(''), body: z.string().trim().min(1, 'Szablon jest pusty').max(2000) });
+  app.get('/api/callout-templates', async () => repo.listCalloutTemplates());
+  app.post('/api/callout-templates', async (req) => {
+    if (repo.listCalloutTemplates().length >= 200) throw new UserError('Za dużo szablonów (maks. 200) — usuń nieużywane');
+    return repo.createCalloutTemplate(parse(calloutTemplate, req.body));
+  });
+  app.put('/api/callout-templates/:id', async (req) => {
+    const updated = repo.updateCalloutTemplate(parse(idParam, req.params).id, parse(calloutTemplate, req.body));
+    if (!updated) throw new UserError('Nie ma takiego szablonu', 404);
+    return updated;
+  });
+  app.delete('/api/callout-templates/:id', async (req) => {
+    repo.deleteCalloutTemplate(parse(idParam, req.params).id);
+    return { ok: true };
+  });
+
   // ---------- rynek ----------
   app.get('/api/market', async () => ({ token: market.token, snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed }));
   app.post('/api/market/reanalyze', async () => market.reanalyze());
@@ -274,6 +292,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const result = await account.changeWallet(input);
     await wallet.refresh();
     return result;
+  });
+  // login i hasło do pump.fun przypisane do portfela bota
+  const addressParam = z.object({ address: z.string().min(20).max(64) });
+  app.put('/api/account/bot-logins/:address', async (req) => {
+    const { address } = parse(addressParam, req.params);
+    return account.setBotLogin(address, parse(z.object({ login: z.string().max(200), password: z.string().max(500).optional() }), req.body));
+  });
+  app.post('/api/account/bot-logins/:address/reveal', async (req) => {
+    return account.revealBotLogin(parse(addressParam, req.params).address);
+  });
+  app.post('/api/account/bot-logins/:address/delete', async (req) => {
+    return account.deleteBotLogin(parse(addressParam, req.params).address);
   });
   app.post('/api/account/wallet-archive/:id/reveal', async (req) => {
     return { value: await account.revealArchived(parse(idParam, req.params).id) };

@@ -17,6 +17,10 @@ function toStreamEvent<K extends BusEventName>(ctx: AppContext, name: K, payload
       return { type: 'market.analysis', analysis: payload as BusEvents['market.analysis'] };
     case 'market.feed':
       return { type: 'market.feed', feed: payload as BusEvents['market.feed'] };
+    case 'market.trades': {
+      const p = payload as BusEvents['market.trades'];
+      return { type: 'market.trades', trades: p.trades, replace: p.replace };
+    }
     case 'bot.state':
       return { type: 'bot.state', bot: payload as BusEvents['bot.state'] };
     case 'session.updated': {

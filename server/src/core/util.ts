@@ -26,11 +26,8 @@ export class UserError extends Error {
 /** Błąd wykonania, który można ponowić (np. timeout sieci, 429). */
 export class RetryableError extends Error {}
 
-export async function fetchJson<T>(
-  url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-): Promise<T> {
-  const { timeoutMs = 8000, ...rest } = init;
+export async function fetchJson<T>(url: string, init: RequestInit & { timeoutMs?: number; onResponse?: (res: Response) => void } = {}): Promise<T> {
+  const { timeoutMs = 8000, onResponse, ...rest } = init;
   let res: Response;
   try {
     res = await fetch(url, {
@@ -41,6 +38,7 @@ export async function fetchJson<T>(
   } catch (err) {
     throw new RetryableError(`Błąd sieci: ${errorMessage(err)}`);
   }
+  onResponse?.(res);
   if (res.status === 429 || res.status >= 500) {
     throw new RetryableError(`HTTP ${res.status} z ${new URL(url).host}`);
   }

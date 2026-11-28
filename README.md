@@ -45,7 +45,9 @@ Otwórz http://127.0.0.1:8787 — panel nie ma hasła i działa tylko na kompute
 > **Windows / PowerShell:** jeśli pojawia się błąd „npm.ps1 cannot be loaded because running scripts is disabled”,
 > użyj `npm.cmd` zamiast `npm` (np. `npm.cmd start`) albo uruchom serwer bezpośrednio: `node server/src/index.ts`.
 > Polecenia trzeba wykonywać w folderze projektu.
-Tryb deweloperski z automatycznym przeładowaniem (panel na http://localhost:5173):
+Tryb deweloperski z automatycznym przeładowaniem — używaj go zamiast `npm start`, gdy zmieniasz kod. Panel otwiera się sam
+na http://127.0.0.1:5173: zmiany w panelu pojawiają się od razu, a zmiany serwera restartują go automatycznie
+(otwarta sesja wraca wtedy jako wstrzymana). Jeśli działa jeszcze serwer z `npm start`, skrypt o tym powie — zatrzymaj go Ctrl+C.
 
 ```powershell
 npm run dev
@@ -108,6 +110,17 @@ Bot wybiera najmniej zajęty portfel z wystarczającym saldem; sprzedaż zawsze 
 Kapitał sesji live to suma sald wszystkich portfeli danej sieci. Dodawanie, włączanie/wyłączanie i usuwanie portfeli
 jest możliwe tylko poza sesją live; usunięty portfel trafia do archiwum (klucz zostaje). W trybie paper limit działa tak
 samo (do testów), ale saldo symulacyjne jest wspólne.
+
+## Callout
+
+Zakładka **Callout** pomaga przygotować tekst, który publikujesz sam:
+
+- piszesz własny tekst albo bierzesz go z **Moich szablonów** (zapisujesz je raz: „+ Nowy szablon” albo „Zapisz jako szablon”;
+  każdy szablon, także startowy „Moja pozycja”, można edytować i usunąć);
+- w treści szablonu możesz użyć zmiennych `{ticker}`, `{name}`, `{ca}`, `{price}`, `{mcap}`, `{entry_price}`, `{pnl_pct}` —
+  „Użyj” wstawia szablon do pola już z danymi tokena (cena wejścia i wynik — z otwartych pozycji bieżącej sesji);
+- **Kopiuj i otwórz na pump.fun** kopiuje tekst i otwiera stronę tokena w przeglądarce systemu — post idzie z konta,
+  które masz tam zalogowane. Panel niczego nie publikuje automatycznie.
 
 ## Wdrożenie na serwer (24/7)
 

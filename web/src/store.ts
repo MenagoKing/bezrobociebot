@@ -119,6 +119,13 @@ export function applyEvent(ev: StreamEvent): void {
       return set((s) => ({ market: { ...s.market, analysis: ev.analysis }, scenarioHistory: pushScenario(s, ev.analysis) }));
     case 'market.feed':
       return set((s) => ({ market: { ...s.market, feed: ev.feed } }));
+    case 'market.trades':
+      return set((s) => {
+        const base = ev.replace ? [] : (s.market.flow ?? []);
+        const seen = new Set(base.map((t) => t.id));
+        const flow = [...base, ...ev.trades.filter((t) => !seen.has(t.id))].sort((a, b) => a.ts - b.ts).slice(-80);
+        return { market: { ...s.market, flow } };
+      });
     case 'bot.state':
       return set({ bot: ev.bot });
     case 'session.updated': {
@@ -134,7 +141,7 @@ export function applyEvent(ev: StreamEvent): void {
               stats: null,
               orders: [],
               scenarioHistory: [],
-              market: { ...s.market, snapshot: null, analysis: null, candles: [] },
+              market: { ...s.market, snapshot: null, analysis: null, candles: [], flow: [] },
             }),
       }));
     }

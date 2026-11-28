@@ -5,6 +5,7 @@ import type {
   Candle,
   ErrorEntry,
   FeedHealth,
+  FlowTrade,
   HealthInfo,
   MarketAnalysis,
   MarketSnapshot,
@@ -22,6 +23,7 @@ export interface BusEvents {
   'market.candles': { candles: Candle[]; replace: boolean };
   'market.analysis': MarketAnalysis;
   'market.feed': FeedHealth;
+  'market.trades': { trades: FlowTrade[]; replace: boolean };
   'bot.state': BotSnapshot;
   'session.updated': { session: SessionRecord | null; token: TokenInfo | null };
   'order.updated': Order;
@@ -78,20 +80,24 @@ export class EventBus {
   }
 }
 
-const ALL_EVENTS: BusEventName[] = [
-  'market.tick',
-  'market.candles',
-  'market.analysis',
-  'market.feed',
-  'bot.state',
-  'session.updated',
-  'order.updated',
-  'trade.executed',
-  'position.updated',
-  'stats.updated',
-  'wallet.updated',
-  'system.health',
-  'error',
-  'settings.updated',
-  'risk.breach',
-];
+// Record zmusza kompilator do pilnowania kompletności: nowe zdarzenie w BusEvents bez wpisu tutaj = błąd typów
+// (wcześniej zwykła tablica pominęła 'market.trades', przez co panel nie dostawał transakcji na żywo)
+const EVENT_NAMES: Record<BusEventName, true> = {
+  'market.tick': true,
+  'market.candles': true,
+  'market.analysis': true,
+  'market.feed': true,
+  'market.trades': true,
+  'bot.state': true,
+  'session.updated': true,
+  'order.updated': true,
+  'trade.executed': true,
+  'position.updated': true,
+  'stats.updated': true,
+  'wallet.updated': true,
+  'system.health': true,
+  error: true,
+  'settings.updated': true,
+  'risk.breach': true,
+};
+const ALL_EVENTS = Object.keys(EVENT_NAMES) as BusEventName[];

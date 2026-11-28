@@ -216,4 +216,32 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE orders ADD COLUMN wallet_id INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX idx_positions_wallet ON positions(session_id, wallet_id, status);
   `,
+  // 5: własne szablony tekstów calloutów (zakładka Callout; użytkownik publikuje je sam)
+  `
+  CREATE TABLE callout_snippets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  `,
+  // 6: szablon startowy jako zwykły wpis (można go edytować i usunąć jak pozostałe)
+  `
+  INSERT INTO callout_snippets (name, body, created_at, updated_at) VALUES (
+    'Moja pozycja',
+    '{ticker} — I''m in at {entry_price}, now {pnl_pct}. I hold this token, not financial advice.',
+    CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+    CAST(strftime('%s', 'now') AS INTEGER) * 1000
+  );
+  `,
+  // 7: login i hasło do pump.fun przypisane do portfela bota (hasło szyfrowane jak sekrety, AAD = pumpfun_password:<adres>)
+  `
+  CREATE TABLE bot_logins (
+    address TEXT PRIMARY KEY,
+    login TEXT NOT NULL,
+    password_ct TEXT,
+    updated_at INTEGER NOT NULL
+  );
+  `,
 ];

@@ -22,6 +22,12 @@ const svg = (children: ReactNode) => (
   </svg>
 );
 export const PageIcons = {
+  megaphone: svg(
+    <>
+      <path d="M3 11l18-5v12L3 14v-3z" />
+      <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+    </>,
+  ),
   user: svg(
     <>
       <circle cx="12" cy="8" r="4" />

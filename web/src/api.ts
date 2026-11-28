@@ -25,6 +25,10 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/')) onUnauthorized?.();
+    // serwer nie zna tej ścieżki API = działa starsza wersja niż panel (np. kod zaktualizowany bez restartu)
+    if (res.status === 404 && data?.error === 'Nie znaleziono') {
+      throw new ApiError('Serwer działa na starszej wersji niż panel — zrestartuj go (Ctrl+C w terminalu, potem npm.cmd start).', 404);
+    }
     throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status);
   }
   return data as T;

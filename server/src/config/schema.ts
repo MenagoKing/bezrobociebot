@@ -13,7 +13,11 @@ export const tradingSchema = z
     tradeSizing: z.enum(['random', 'fixed']),
     fixedTradeUsd: z.number().min(0.01).max(1_000_000),
     minHoldSeconds: z.number().int().min(0).max(86_400),
-    maxHoldSeconds: z.number().int().min(0).max(7 * 86_400),
+    maxHoldSeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(7 * 86_400),
     takeProfitPct: pct(),
     stopLossPct: pct(100),
     trailingStopPct: pct(100),
@@ -23,6 +27,16 @@ export const tradingSchema = z
     minConfidence: z.number().min(0).max(1),
     minVolumeRatio: z.number().min(0).max(100),
     minBuySellRatio: z.number().min(0).max(100),
+    entryMode: z.enum(['scenario', 'counterflow']),
+    flowMinTradeUsd: z.number().min(0).max(1_000_000),
+    flowWindowSeconds: z.number().int().min(5).max(3600),
+    flowTriggerCount: z.number().int().min(1).max(100),
+    flowDominance: z.number().min(1).max(100),
+    flowQuietEnabled: z.boolean(),
+    flowQuietBelowTrades: z.number().int().min(1).max(1000),
+    flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
+    flowQuietTriggerCount: z.number().int().min(1).max(100),
+    flowQuietWindowSeconds: z.number().int().min(5).max(3600),
     maxOpenPositions: z.number().int().min(1).max(50),
     maxPositionsPerWallet: z.number().int().min(0).max(50),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
@@ -128,8 +142,22 @@ const tacticSetSchema = z
     stopLossPct: pct(100),
     trailingStopPct: pct(100),
     minHoldSeconds: z.number().int().min(0).max(86_400),
-    maxHoldSeconds: z.number().int().min(0).max(7 * 86_400),
+    maxHoldSeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(7 * 86_400),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
+    entryMode: z.enum(['scenario', 'counterflow']),
+    flowMinTradeUsd: z.number().min(0).max(1_000_000),
+    flowWindowSeconds: z.number().int().min(5).max(3600),
+    flowTriggerCount: z.number().int().min(1).max(100),
+    flowDominance: z.number().min(1).max(100),
+    flowQuietEnabled: z.boolean(),
+    flowQuietBelowTrades: z.number().int().min(1).max(1000),
+    flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
+    flowQuietTriggerCount: z.number().int().min(1).max(100),
+    flowQuietWindowSeconds: z.number().int().min(5).max(3600),
   })
   .refine((v) => v.maxHoldSeconds === 0 || v.maxHoldSeconds >= v.minHoldSeconds, {
     message: 'Maks. czas trzymania musi być ≥ minimalnego (lub 0)',
@@ -137,7 +165,7 @@ const tacticSetSchema = z
   });
 
 /** Taktyki Playzone — edytowalne w zakładce „Strategia”. */
-export const tacticsSchema = z.object({ volume: tacticSetSchema, maxprofit: tacticSetSchema });
+export const tacticsSchema = z.object({ volume: tacticSetSchema, maxprofit: tacticSetSchema, counterflow: tacticSetSchema });
 
 export const SECTION_SCHEMAS = {
   trading: tradingSchema,
@@ -166,6 +194,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
     minConfidence: 0.3,
     minVolumeRatio: 0,
     minBuySellRatio: 0,
+    entryMode: 'scenario',
+    flowMinTradeUsd: 1,
+    flowWindowSeconds: 60,
+    flowTriggerCount: 3,
+    flowDominance: 1.5,
+    flowQuietEnabled: true,
+    flowQuietBelowTrades: 5,
+    flowQuietMinTradeUsd: 0.2,
+    flowQuietTriggerCount: 2,
+    flowQuietWindowSeconds: 300,
     maxOpenPositions: 1,
     maxPositionsPerWallet: 0,
     buyCooldownSeconds: 90,

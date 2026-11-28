@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
-import { SCENARIO_LABELS, type ExecutionMode, type Scenario, type TacticId, type TacticSet, type TradingConfig } from '../../../shared/types.ts';
+import { SCENARIO_LABELS, type ExecutionMode, type MarketSnapshot, type Scenario, type TacticId, type TacticSet, type TradingConfig } from '../../../shared/types.ts';
 import { DEFAULT_TACTICS } from '../../../shared/tactics.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
+import { QuietTokenWarning } from './FlowPanel.tsx';
 import { ActionButton, Panel } from './ui.tsx';
 
 /**
@@ -38,7 +39,20 @@ export const TACTIC_META: TacticMeta[] = [
     desc: 'Wchodzi tylko w mocny wzrost i pozwala zyskom rosnąć: zamiast sztywnego celu sprzedaje, gdy cena cofnie się od szczytu (trailing stop).',
     icon: ico(<path d="M3 17l6-6 4 4 8-8M15 7h6v6" />),
   },
+  {
+    id: 'counterflow',
+    name: 'Kontra',
+    desc: 'Patrzy na żywo na transakcje na rynku: gdy kilka osób sprzedaje, kupuje losową kwotę; gdy kilka osób kupuje, sprzedaje pozycję na plusie. TP i SL wylicza sam na bieżąco.',
+    icon: ico(<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" />),
+  },
 ];
+
+/** Krótki opis reguł taktyki do karty Playzone. */
+export function tacticMeta(set: TacticSet): string {
+  const hold = `trzyma ${Math.round(set.minHoldSeconds / 60) || '<1'}–${Math.round(set.maxHoldSeconds / 60)} min`;
+  if (set.entryMode === 'counterflow') return `TP/SL dynamiczne · reaguje na ${set.flowTriggerCount} transakcje ≥${set.flowMinTradeUsd}$ z rzędu · ${hold}`;
+  return `${set.takeProfitPct > 0 ? `TP ${set.takeProfitPct}%` : `trailing ${set.trailingStopPct}%`} · SL ${set.stopLossPct}% · ${hold}`;
+}
 
 /** Taktyki z bieżącymi ustawieniami z serwera. */
 export function useTactics(): Tactic[] {
@@ -79,6 +93,8 @@ export interface PlayzoneLaunch {
   setPhrase: (v: string) => void;
   liveEnabled: boolean;
   confirmPhrase: string;
+  /** bieżące dane rynku tokena (podgląd przed startem) — do ostrzeżenia o cichym tokenie */
+  snapshot?: MarketSnapshot | null;
   /** uruchamia sesję (ustawienia taktyki są już zapisane) */
   onStart: () => Promise<unknown>;
 }
@@ -128,28 +144,28 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
       <div className="pz-label">Wybierz taktykę</div>
       <div className="pz-grid" role="radiogroup" aria-label="Taktyka bota">
         {tactics.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="radio"
-            aria-checked={picked === t.id}
-            disabled={stopping}
-            className={`pz-card${picked === t.id ? ' on' : ''}`}
-            onClick={() => setPicked(t.id)}
-          >
+          <button key={t.id} type="button" role="radio" aria-checked={picked === t.id} disabled={stopping} className={`pz-card${picked === t.id ? ' on' : ''}`} onClick={() => setPicked(t.id)}>
             <span className="pz-card-top">
               <span className="pz-ico">{t.icon}</span>
               <b>{t.name}</b>
               {active === t.id && <span className="pz-badge">{launch ? 'zapisana' : 'aktywna'}</span>}
             </span>
             <span className="pz-desc">{t.desc}</span>
-            <span className="pz-meta">
-              {t.set.takeProfitPct > 0 ? `TP ${t.set.takeProfitPct}%` : `trailing ${t.set.trailingStopPct}%`} · SL {t.set.stopLossPct}% · trzyma {Math.round(t.set.minHoldSeconds / 60) || '<1'}–{Math.round(t.set.maxHoldSeconds / 60)} min
-            </span>
+            <span className="pz-meta">{tacticMeta(t.set)}</span>
           </button>
         ))}
       </div>
-      {tactic && (
+      {tactic?.set.entryMode === 'counterflow' && (
+        <div className="pz-hint small muted">
+          Kupuje, gdy {tactic.set.flowTriggerCount} osoby z rzędu sprzedadzą po ≥{tactic.set.flowMinTradeUsd} USD (albo sprzedaż przeważy ×{tactic.set.flowDominance} w {tactic.set.flowWindowSeconds} s) — losową kwotę od{' '}
+          {trading.minTradeUsd} USD do mniejszej z: {trading.maxTradeUsd} USD i średniej sprzedaży. Sprzedaje najbardziej zyskowną pozycję, gdy tak samo inni kupują. Liczy wszystkie transakcje, także z Twoich portfeli
+          (bez zleceń samego bota).{' '}
+          {tactic.set.flowQuietEnabled &&
+            `Gdy w ${Math.round(tactic.set.flowQuietWindowSeconds / 60)} min jest mniej niż ${tactic.set.flowQuietBelowTrades} transakcji, przechodzi w tryb cichego rynku: liczy od ${Math.min(tactic.set.flowMinTradeUsd, tactic.set.flowQuietMinTradeUsd)} USD, reaguje po ${Math.min(tactic.set.flowTriggerCount, tactic.set.flowQuietTriggerCount)} z rzędu i bierze mniejszy zysk.`}
+        </div>
+      )}
+      {tactic?.set.entryMode === 'counterflow' && launch && <QuietTokenWarning snapshot={launch.snapshot} className="pz-warn" />}
+      {tactic && tactic.set.entryMode !== 'counterflow' && (
         <div className="pz-hint small muted">
           Kupuje przy: {scen(tactic.set.entryScenarios)}
           {tactic.set.minVolumeRatio > 0 && `, gdy wolumen urośnie co najmniej ×${tactic.set.minVolumeRatio}`}

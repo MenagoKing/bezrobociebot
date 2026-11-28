@@ -1,17 +1,7 @@
 // Typy i stałe wspólne dla serwera i panelu.
 // Tylko składnia „erasable” (bez enum/namespace), bo serwer uruchamia TS natywnie w Node.
 
-export const BOT_STATES = [
-  'OFFLINE',
-  'IDLE',
-  'WATCHING',
-  'AWAITING_TASK',
-  'BUYING',
-  'HOLDING',
-  'SELLING',
-  'PAUSED',
-  'ERROR',
-] as const;
+export const BOT_STATES = ['OFFLINE', 'IDLE', 'WATCHING', 'AWAITING_TASK', 'BUYING', 'HOLDING', 'SELLING', 'PAUSED', 'ERROR'] as const;
 export type BotState = (typeof BOT_STATES)[number];
 
 export const BOT_STATE_LABELS: Record<BotState, string> = {
@@ -26,15 +16,7 @@ export const BOT_STATE_LABELS: Record<BotState, string> = {
   ERROR: 'Błąd',
 };
 
-export const SCENARIOS = [
-  'AGGRESSIVE_GROWTH',
-  'MODERATE_GROWTH',
-  'VOLATILE_GROWTH',
-  'BASE_BUILDING',
-  'STABLE_MARKET',
-  'HIGH_VOLATILITY',
-  'DOWNTREND',
-] as const;
+export const SCENARIOS = ['AGGRESSIVE_GROWTH', 'MODERATE_GROWTH', 'VOLATILE_GROWTH', 'BASE_BUILDING', 'STABLE_MARKET', 'HIGH_VOLATILITY', 'DOWNTREND'] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 export const SCENARIO_LABELS: Record<Scenario, string> = {
@@ -183,6 +165,26 @@ export interface TradingConfig {
   minVolumeRatio: number;
   /** min. przewaga kupujących: kupna / sprzedaże w ostatnich 5 min (np. 1.3); 0 = wyłączone */
   minBuySellRatio: number;
+  /** skąd sygnał wejścia: scenariusz rynku (analiza świec) albo bieżące transakcje na rynku (kontra) */
+  entryMode: EntryMode;
+  /** kontra: liczone są transakcje od tej kwoty (USD) — wszystkie, także z portfeli tego panelu */
+  flowMinTradeUsd: number;
+  /** kontra: okno obserwacji transakcji (s) */
+  flowWindowSeconds: number;
+  /** kontra: ile transakcji jednej strony w oknie uruchamia reakcję bota */
+  flowTriggerCount: number;
+  /** kontra: ile razy obrót jednej strony musi przewyższać drugą (np. 1.5) */
+  flowDominance: number;
+  /** kontra, tryb cichego rynku: przy małym ruchu bot sam obniża progi (kwota, liczba z rzędu, dłuższe okno) i bierze mniejszy zysk */
+  flowQuietEnabled: boolean;
+  /** cichy rynek, gdy w oknie trybu cichego jest mniej transakcji od zwykłego progu kwoty niż tyle */
+  flowQuietBelowTrades: number;
+  /** cichy rynek: liczone transakcje od tej kwoty (USD) */
+  flowQuietMinTradeUsd: number;
+  /** cichy rynek: reakcja po tylu transakcjach z rzędu */
+  flowQuietTriggerCount: number;
+  /** cichy rynek: okno obserwacji (s) — w nim też sprawdzany jest ruch na rynku */
+  flowQuietWindowSeconds: number;
   maxOpenPositions: number;
   /** Ile pozycji naraz może mieć jeden portfel (0 = bez limitu; 1 = każda pozycja na osobnym portfelu). */
   maxPositionsPerWallet: number;
@@ -259,8 +261,63 @@ export type TacticSet = Pick<
   | 'minHoldSeconds'
   | 'maxHoldSeconds'
   | 'buyCooldownSeconds'
+  | 'entryMode'
+  | 'flowMinTradeUsd'
+  | 'flowWindowSeconds'
+  | 'flowTriggerCount'
+  | 'flowDominance'
+  | 'flowQuietEnabled'
+  | 'flowQuietBelowTrades'
+  | 'flowQuietMinTradeUsd'
+  | 'flowQuietTriggerCount'
+  | 'flowQuietWindowSeconds'
 >;
-export const TACTIC_IDS = ['volume', 'maxprofit'] as const;
+export const TACTIC_IDS = ['volume', 'maxprofit', 'counterflow'] as const;
+export type EntryMode = 'scenario' | 'counterflow';
+
+/** Pojedyncza transakcja na rynku tokena (z GeckoTerminal albo symulatora) — „oczy” taktyki Kontra. */
+export interface FlowTrade {
+  id: string;
+  ts: number; // ms
+  side: 'buy' | 'sell';
+  usd: number;
+  priceUsd: number;
+  wallet: string;
+  /** transakcja z portfela tego panelu (oznaczenie w panelu; bot liczy ją jak każdą inną) */
+  own: boolean;
+  /** podpis transakcji w sieci (do rozpoznania zleceń samego bota) */
+  tx?: string;
+  /** zlecenie wykonane przez bota — nie liczy się do sygnału, żeby bot nie reagował sam na siebie */
+  bot?: boolean;
+}
+
+/** Co bot widzi w oknie obserwacji i jakie poziomy TP/SL wyliczył (taktyka Kontra). */
+export interface FlowSummary {
+  windowSec: number;
+  sells: number;
+  buys: number;
+  sellUsd: number;
+  buyUsd: number;
+  signal: 'buy' | 'sell' | null;
+  /** co dało sygnał: seria transakcji z rzędu albo przewaga obrotu w oknie (starszy serwer: brak) */
+  trigger?: 'streak' | 'wave' | null;
+  /** ostatnie transakcje z rzędu po jednej stronie */
+  streak?: { side: 'buy' | 'sell'; count: number; usd: number } | null;
+  /** tryb cichego rynku aktywny (niższe progi, ciaśniejszy TP) */
+  quiet?: boolean;
+  /** ruch na rynku: transakcje od zwykłego progu kwoty w oknie trybu cichego */
+  activity?: number;
+  /** progi obowiązujące teraz (w cichym trybie obniżone) */
+  minTradeUsd?: number;
+  triggerCount?: number;
+  takeProfitPct: number;
+  stopLossPct: number;
+  /** zmienność, z której wyliczono poziomy (%) */
+  volatilityPct: number;
+  /** transakcje do tej chwili bot już wykorzystał (ostatnia reakcja) — nie liczą się ponownie */
+  consumedTs: number;
+  updatedAt: number;
+}
 export type TacticId = (typeof TACTIC_IDS)[number];
 export type TacticsConfig = Record<TacticId, TacticSet>;
 
@@ -422,6 +479,8 @@ export interface BotSnapshot {
   watchingSince: number | null;
   lastEvaluationAt: number | null;
   lastSignal: string | null;
+  /** taktyka Kontra: bieżący przepływ transakcji i dynamiczne TP/SL (brak = inna taktyka albo starszy serwer) */
+  flow?: FlowSummary | null;
 }
 
 export interface ErrorEntry {
@@ -445,6 +504,24 @@ export interface AccountInfo {
   archivedWallets: ArchivedWallet[];
   /** Dodatkowe portfele, z których bot może otwierać pozycje (obok głównego). */
   tradingWallets: TradingWallet[];
+  /** Dane logowania do pump.fun przypisane do portfeli botów (hasło nigdy nie wraca w tej liście). */
+  botLogins?: BotLogin[];
+}
+
+export interface BotLogin {
+  address: string;
+  login: string;
+  hasPassword: boolean;
+  updatedAt: number;
+}
+
+/** Własny szablon tekstu calloutu (zakładka Callout) — publikuje go ręcznie sam użytkownik. */
+export interface CalloutTemplate {
+  id: number;
+  name: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface TradingWallet {
@@ -466,7 +543,7 @@ export interface ArchivedWallet {
 }
 
 /** Dane profilu bez sekretów i archiwum (zapisywane w tabeli account). */
-export type AccountProfile = Omit<AccountInfo, 'secrets' | 'archivedWallets' | 'tradingWallets'>;
+export type AccountProfile = Omit<AccountInfo, 'secrets' | 'archivedWallets' | 'tradingWallets' | 'botLogins'>;
 
 export interface WalletInfo {
   address: string | null;
@@ -529,6 +606,8 @@ export interface AppStateSnapshot {
     analysis: MarketAnalysis | null;
     candles: Candle[];
     feed: FeedHealth;
+    /** ostatnie transakcje rynku (taktyka Kontra) */
+    flow?: FlowTrade[];
   };
   positions: Position[];
   trades: Trade[];
@@ -545,6 +624,7 @@ export type StreamEvent =
   | { type: 'market.candles'; candles: Candle[]; replace: boolean }
   | { type: 'market.analysis'; analysis: MarketAnalysis }
   | { type: 'market.feed'; feed: FeedHealth }
+  | { type: 'market.trades'; trades: FlowTrade[]; replace: boolean }
   | { type: 'bot.state'; bot: BotSnapshot }
   | { type: 'session.updated'; session: SessionRecord | null; token: TokenInfo | null }
   | { type: 'order.updated'; order: Order }

@@ -1,6 +1,8 @@
 import type {
   AccountProfile,
   ArchivedWallet,
+  BotLogin,
+  CalloutTemplate,
   DataSource,
   EquityPoint,
   ErrorEntry,
@@ -50,6 +52,10 @@ function mapSession(r: Row): SessionRecord {
     rentPaidSol: Number(r.rent_paid_sol),
     summary: parseJson<SessionStats>(r.summary),
   };
+}
+
+function mapCalloutTemplate(r: Row): CalloutTemplate {
+  return { id: Number(r.id), name: String(r.name), body: String(r.body), createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
 }
 
 function mapTradingWallet(r: Row): TradingWallet {
@@ -337,6 +343,60 @@ export class Repository {
 
   deleteTradingWallet(id: number): void {
     this.db.run('DELETE FROM trading_wallets WHERE id = ?', id);
+  }
+
+  // ---------- logowanie pump.fun dla botów ----------
+  setBotLogin(address: string, login: string, passwordCt: string | null): void {
+    this.db.run(
+      'INSERT INTO bot_logins (address, login, password_ct, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(address) DO UPDATE SET login = excluded.login, password_ct = excluded.password_ct, updated_at = excluded.updated_at',
+      address,
+      login,
+      passwordCt,
+      Date.now(),
+    );
+  }
+
+  listBotLogins(): BotLogin[] {
+    return this.db
+      .all<Row>('SELECT address, login, password_ct, updated_at FROM bot_logins ORDER BY updated_at DESC')
+      .map((r) => ({ address: String(r.address), login: String(r.login), hasPassword: !!r.password_ct, updatedAt: Number(r.updated_at) }));
+  }
+
+  getBotLoginPassword(address: string): string | null {
+    return s(this.db.get<Row>('SELECT password_ct FROM bot_logins WHERE address = ?', address)?.password_ct);
+  }
+
+  hasBotLogin(address: string): boolean {
+    return !!this.db.get<Row>('SELECT 1 AS x FROM bot_logins WHERE address = ?', address);
+  }
+
+  deleteBotLogin(address: string): void {
+    this.db.run('DELETE FROM bot_logins WHERE address = ?', address);
+  }
+
+  // ---------- szablony calloutów ----------
+  listCalloutTemplates(): CalloutTemplate[] {
+    return this.db.all<Row>('SELECT * FROM callout_snippets ORDER BY updated_at DESC, id DESC').map(mapCalloutTemplate);
+  }
+
+  getCalloutTemplate(id: number): CalloutTemplate | null {
+    const r = this.db.get<Row>('SELECT * FROM callout_snippets WHERE id = ?', id);
+    return r ? mapCalloutTemplate(r) : null;
+  }
+
+  createCalloutTemplate(t: { name: string; body: string }): CalloutTemplate {
+    const now = Date.now();
+    const r = this.db.run('INSERT INTO callout_snippets (name, body, created_at, updated_at) VALUES (?, ?, ?, ?)', t.name, t.body, now, now);
+    return this.getCalloutTemplate(Number(r.lastInsertRowid))!;
+  }
+
+  updateCalloutTemplate(id: number, t: { name: string; body: string }): CalloutTemplate | null {
+    this.db.run('UPDATE callout_snippets SET name = ?, body = ?, updated_at = ? WHERE id = ?', t.name, t.body, Date.now(), id);
+    return this.getCalloutTemplate(id);
+  }
+
+  deleteCalloutTemplate(id: number): void {
+    this.db.run('DELETE FROM callout_snippets WHERE id = ?', id);
   }
 
   /** Otwarte pozycje na portfelu we wszystkich aktywnych sesjach (blokuje usunięcie portfela). */

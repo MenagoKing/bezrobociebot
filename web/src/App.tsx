@@ -1,13 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Toasts } from './components/ui.tsx';
 import { Account } from './pages/Account.tsx';
+import { Callout } from './pages/Callout.tsx';
 import { Positions } from './pages/Positions.tsx';
 import { Session } from './pages/Session.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Strategy } from './pages/Strategy.tsx';
 import { connectStream, disconnectStream, loadState, useStore } from './store.ts';
 
-type Page = 'session' | 'strategy' | 'account' | 'positions' | 'settings';
+type Page = 'session' | 'strategy' | 'account' | 'positions' | 'callout' | 'settings';
 
 /** Ikony menu bocznego — jednolite SVG w kolorze tekstu. */
 const navIcon = (children: ReactNode) => (
@@ -39,6 +40,17 @@ const NAV: [Page, ReactNode, string][] = [
       </>,
     ),
     'Strategia',
+  ],
+  [
+    'callout',
+    navIcon(
+      <>
+        {/* megafon (tuba do ogłoszeń) */}
+        <path d="M3 11l18-5v12L3 14v-3z" />
+        <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+      </>,
+    ),
+    'Callout',
   ],
   [
     'settings',
@@ -114,6 +126,7 @@ function Shell() {
     strategy: <Strategy />,
     account: <Account />,
     positions: <Positions />,
+    callout: <Callout />,
     settings: <Settings />,
   };
   return (
