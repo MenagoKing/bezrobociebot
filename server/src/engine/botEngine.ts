@@ -14,7 +14,15 @@ import type { EntryDecision } from './strategy.ts';
 import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, lastTradeSignal, pickCooldownSeconds, pickFlowDominance, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
 
 /** Maks. losowe opóźnienie startu zakupu w wachlarzu (na portfel) — rozkłada wiele portfeli w czasie zamiast otwierać je co do milisekundy. */
-const ENTRY_SPREAD_MS = 6000;
+const ENTRY_SPREAD_MS = 15_000;
+/** Maks. losowe opóźnienie startu sprzedaży przy wyjściu (poza twardym stop-lossem, który musi być natychmiastowy). */
+const EXIT_SPREAD_MS = 6000;
+
+/** Losowe opóźnienie sprzedaży — zero dla twardego stop-lossu (ma być natychmiastowy), inaczej rozkłada wiele pozycji w czasie. */
+function exitNotBeforeMs(reason: string): number {
+  if (reason === 'strategy:exit:hard_stop_loss') return 0;
+  return Math.round(Math.random() * EXIT_SPREAD_MS);
+}
 
 export interface EngineDeps {
   bus: EventBus;
@@ -191,10 +199,12 @@ export class BotEngine {
   }
 
   /**
-   * Wachlarz zakupów: gdy jest sygnał wejścia, otwiera pozycje na tylu wolnych portfelach naraz, ile pozwalają
-   * limity ryzyka i liczba wolnych portfeli — nie tylko na jednym. `decide` jest wywoływane raz na próbę (każda
-   * losuje nową kwotę); pierwsza próba ma już potwierdzony cooldown i scenariusz/sygnał, więc kolejne mogą je
-   * pomijać (patrz wywołujący). Ten sam portfel nigdy nie dostaje dwóch zleceń naraz — kolejka serializuje per portfel.
+   * Wachlarz zakupów: gdy jest sygnał wejścia, otwiera pozycje na części wolnych portfeli — nie tylko na jednym,
+   * ale też nie zawsze na wszystkich naraz (losowy udział za każdym sygnałem, patrz niżej), żeby fale nie miały
+   * zawsze tego samego, maksymalnego rozmiaru. Pominięte teraz portfele dostaną szansę przy kolejnym sygnale.
+   * `decide` jest wywoływane raz na próbę (każda losuje nową kwotę); pierwsza próba ma już potwierdzony cooldown
+   * i scenariusz/sygnał, więc kolejne mogą je pomijać (patrz wywołujący). Ten sam portfel nigdy nie dostaje dwóch
+   * zleceń naraz — kolejka serializuje per portfel.
    */
   private fanOutBuys(ctx: {
     session: SessionRecord;
@@ -209,13 +219,20 @@ export class BotEngine {
     let lastReason: string | null = null;
     let lastUsd = 0;
     let lastWalletId: number | null = null;
+    // przy wielu wolnych portfelach na sygnał reaguje tylko losowa ich część (30-90%) — inaczej każda fala
+    // miałaby zawsze ten sam, maksymalny rozmiar (wszystkie naraz), co wygląda sztucznie/zrobotyzowanie.
+    // Przy małej liczbie portfeli (typowy przypadek: 1-3) reagują zawsze wszystkie — nie ma czego rozbijać,
+    // a losowe pominięcie jedynego portfela zablokowałoby bota mimo poprawnego sygnału.
+    const free = this.d.getWallets(ctx.session).filter((w) => !ctx.busyWalletIds.has(w.id));
+    const participationRate = free.length > 3 ? 0.3 + Math.random() * 0.6 : 1;
+    const participantIds = new Set(free.filter(() => Math.random() < participationRate).map((w) => w.id));
     for (;;) {
       const decision = ctx.decide();
       if (decision.action === 'skip') {
         if (opened === 0) lastReason = decision.reason;
         break;
       }
-      const wallets = this.d.getWallets(ctx.session).filter((w) => !ctx.busyWalletIds.has(w.id));
+      const wallets = this.d.getWallets(ctx.session).filter((w) => participantIds.has(w.id) && !ctx.busyWalletIds.has(w.id));
       if (!wallets.length) break;
       const check = risk.checkBuyOnWallets({ session: ctx.session, usd: decision.usd, solUsd: ctx.snapshot.solUsd, stats: ctx.stats, openPositions: ctx.open, wallets, manual: false });
       if (!check.ok) {
@@ -223,9 +240,10 @@ export class BotEngine {
         break;
       }
       ctx.busyWalletIds.add(check.walletId);
-      // losowe opóźnienie startu — bez tego wszystkie portfele otwierałyby pozycje co do milisekundy,
-      // a potem (mając ten sam moment otwarcia) tak samo razem dobijałyby do maks. czasu trzymania
-      const notBeforeMs = Math.round(Math.random() * ENTRY_SPREAD_MS);
+      // pierwszy zakup w fali reaguje od razu (szybka reakcja na sygnał); kolejne w tej samej fali startują
+      // z losowym opóźnieniem — bez tego wszystkie portfele otwierałyby pozycje co do milisekundy, a potem
+      // (mając ten sam moment otwarcia) tak samo razem dobijałyby do maks. czasu trzymania
+      const notBeforeMs = opened === 0 ? 0 : Math.round(Math.random() * ENTRY_SPREAD_MS);
       queue.enqueue({ sessionId: ctx.session.id, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason, notBeforeMs });
       opened++;
       lastReason = decision.reason;
@@ -328,7 +346,7 @@ export class BotEngine {
     for (const p of open) {
       const reason = evaluateExit({ position: p, priceSol: price, analysis, now, cfg: cfg.trading });
       if (reason) {
-        queue.enqueue({ sessionId: sid, side: 'sell', positionId: p.id, reason });
+        queue.enqueue({ sessionId: sid, side: 'sell', positionId: p.id, reason, notBeforeMs: exitNotBeforeMs(reason) });
         exits++;
       }
     }
@@ -432,7 +450,7 @@ export class BotEngine {
     for (const p of open) {
       const reason = evaluateFlowExit({ position: p, priceSol: price, levels: levelsFor(p), now, cfg: t });
       if (reason) {
-        queue.enqueue({ sessionId: sid, side: 'sell', positionId: p.id, reason });
+        queue.enqueue({ sessionId: sid, side: 'sell', positionId: p.id, reason, notBeforeMs: exitNotBeforeMs(reason) });
         exits++;
       }
     }

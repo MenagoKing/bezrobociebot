@@ -40,10 +40,11 @@ async function ensureBuySignal(ctx: ReturnType<typeof createApp>, sessionId: num
 test('Kontra: sygnał wejścia otwiera pozycje na kilku wolnych portfelach naraz, nie jeden na cykl', async () => {
   await ctx.coordinator.init();
   ctx.account.generateWallet('solana');
+  // 3 portfele w sumie (główny + 2 dodatkowe) — przy ≤3 wolnych portfelach wachlarz zawsze bierze wszystkie
+  // (losowy udział przy wielu portfelach, patrz fanOutBuys, zacząłby inaczej zaburzać ten test)
   const extraIds = [
     ctx.account.addTradingWallet({ kind: 'solana', source: 'generate', label: 'P2' }).wallet.id,
     ctx.account.addTradingWallet({ kind: 'solana', source: 'generate', label: 'P3' }).wallet.id,
-    ctx.account.addTradingWallet({ kind: 'solana', source: 'generate', label: 'P4' }).wallet.id,
   ];
 
   ctx.settings.update('trading', {
@@ -76,31 +77,31 @@ test('Kontra: sygnał wejścia otwiera pozycje na kilku wolnych portfelach naraz
     startingCapitalUsd: 10,
   });
 
-  // sygnał wejścia (naturalny ruch rynku albo, gdy akurat cicho, próg bezczynności) — z 4 wolnymi portfelami
-  // (główny + 3 dodatkowe) powinny powstać 4 zlecenia kupna naraz, nie jedno
+  // sygnał wejścia (naturalny ruch rynku albo, gdy akurat cicho, próg bezczynności) — z 3 wolnymi portfelami
+  // (główny + 2 dodatkowe) powinny powstać 3 zlecenia kupna naraz, nie jedno
   await ensureBuySignal(ctx, session.id, 5);
 
   const active = ctx.repo.listOrders({ sessionId: session.id, statuses: ['pending', 'executing'] });
-  assert.equal(active.length, 4, `oczekiwano 4 zleceń kupna naraz, jest ${active.length}`);
+  assert.equal(active.length, 3, `oczekiwano 3 zleceń kupna naraz, jest ${active.length}`);
   assert.deepEqual(
     active.map((o) => o.walletId).sort((a, b) => a - b),
     [0, ...extraIds].sort((a, b) => a - b),
   );
   assert.ok(active.every((o) => o.side === 'buy'));
 
-  // kolejka wykonuje je równolegle (różne portfele) — wszystkie 4 pozycje otwierają się bez czekania w rzędzie;
+  // kolejka wykonuje je równolegle (różne portfele) — wszystkie 3 pozycje otwierają się bez czekania w rzędzie;
   // start każdego zlecenia jest losowo rozłożony w czasie (patrz ENTRY_SPREAD_MS), stąd dłuższy limit czekania
-  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 4, 10_000);
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 3, 20_000);
   const open = ctx.repo.listOpenPositions(session.id);
   assert.deepEqual(
     open.map((p) => p.walletId).sort((a, b) => a - b),
     [0, ...extraIds].sort((a, b) => a - b),
   );
 
-  // piąte wolne miejsce nie istnieje (tylko 4 portfele) — kolejna ocena nie otwiera nic więcej z braku wolnych portfeli
+  // czwarte wolne miejsce nie istnieje (tylko 3 portfele) — kolejna ocena nie otwiera nic więcej z braku wolnych portfeli
   ctx.engine.evaluate();
   await sleep(100);
-  assert.equal(ctx.repo.listOpenPositions(session.id).length, 4);
+  assert.equal(ctx.repo.listOpenPositions(session.id).length, 3);
 
   await ctx.coordinator.stop({ liquidate: true });
 });
@@ -122,6 +123,6 @@ test('wachlarz zakupów zatrzymuje się na limicie kapitału, mimo wolnych portf
   const active = ctx.repo.listOrders({ sessionId: session.id, statuses: ['pending', 'executing'] });
   assert.equal(active.length, 2, `limit kapitału powinien ograniczyć wachlarz do 2 zleceń, jest ${active.length}`);
 
-  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 2, 10_000);
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 2, 20_000);
   await ctx.coordinator.stop({ liquidate: true });
 });
