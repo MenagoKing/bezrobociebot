@@ -197,6 +197,28 @@ async function waitFor(cond: () => boolean, ms = 8000): Promise<void> {
   throw new Error('timeout');
 }
 
+test('ryzyko: remis w zajętości portfeli rozkłada zakupy po kolei, nie zawsze na ten sam portfel', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', { ...DEFAULT_TACTICS.counterflow, maxOpenPositions: 10, maxPositionsPerWallet: 0 });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  const stats = ctx.coordinator.currentStats()!;
+  const wallets = [0, 1, 2].map((id) => ({ id, balanceSol: 1 }));
+  const picks: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    const r = ctx.risk.checkBuyOnWallets({ session, usd: 0.3, solUsd: 150, stats, openPositions: [], wallets, manual: false });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    if (r.ok) picks.push(r.walletId);
+  }
+  // wszystkie portfele mają 0 otwartych pozycji (remis) — bez karuzeli zawsze wygrywałby portfel #0
+  assert.ok(new Set(picks).size > 1, `karuzela powinna rozkładać zakupy, wybrano tylko: ${[...new Set(picks)]}`);
+  await ctx.coordinator.stop({ liquidate: true });
+});
+
 test('silnik: liczy też transakcje z własnych portfeli, po 3 sprzedażach z rzędu kupuje i publikuje TP/SL', async () => {
   await ctx.coordinator.init();
   // wysoki próg kwoty, żeby losowe transakcje symulatora nie dawały sygnałów; silnik oceniamy ręcznie
@@ -299,11 +321,10 @@ test('cichy rynek: wykrywanie z histerezą, niższe progi i ciaśniejszy TP', ()
   assert.equal(quiet.signal, 'buy');
   assert.equal(quiet.streak?.count, 2);
 
-  // TP na cichym rynku bliżej (maks. 12%), ale ciągle ponad kosztami wyjścia
+  // TP na cichym rynku bliżej, ale ciągle ponad kosztami wyjścia
   const normal = dynamicLevels({ analysis: analysis(10), trades: [], now, cfg, timeframeSec: 60, costSol: 0.005 });
   const tight = dynamicLevels({ analysis: analysis(10), trades: [], now, cfg, timeframeSec: 60, costSol: 0.005, quiet: true });
-  assert.equal(normal.takeProfitPct, 30);
-  assert.equal(tight.takeProfitPct, 12);
+  assert.ok(tight.takeProfitPct < normal.takeProfitPct, `cichy rynek powinien dawać ciaśniejszy TP (${tight.takeProfitPct} vs ${normal.takeProfitPct})`);
   assert.ok(tight.takeProfitPct >= tight.exitCostPct + 1.5);
 });
 

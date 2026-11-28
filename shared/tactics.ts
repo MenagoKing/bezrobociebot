@@ -63,7 +63,7 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     stopLossPct: 0,
     trailingStopPct: 0,
     minHoldSeconds: 10,
-    maxHoldSeconds: 900,
+    maxHoldSeconds: 60,
     buyCooldownSeconds: 20,
     entryMode: 'counterflow',
     flowMinTradeUsd: 1,
@@ -76,6 +76,6 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
     flowIdleEnabled: true,
-    flowIdleSeconds: 90,
+    flowIdleSeconds: 30,
   },
 };

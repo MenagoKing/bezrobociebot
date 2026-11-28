@@ -150,7 +150,7 @@ export function tradesWord(n: number, side: 'buy' | 'sell'): string {
 /** Krótki opis tego, co dało sygnał, np. „3 sprzedaże z rzędu (4.20 USD)” albo „fala sprzedaży: 7 × razem 731.45 USD”. */
 export function flowTriggerText(flow: FlowRead): string {
   const sell = flow.signal === 'buy';
-  if (flow.trigger === 'idle') return `bezczynność — reaguję na ostatnią transakcję rynku (${flow.avgTriggerUsd.toFixed(2)} USD)`;
+  if (flow.trigger === 'idle') return `bezczynność — reaguję mimo braku normalnego sygnału (${flow.avgTriggerUsd.toFixed(2)} USD)`;
   if (flow.trigger === 'streak' && flow.streak) return `${tradesWord(flow.streak.count, flow.streak.side)} z rzędu (${flow.streak.usd.toFixed(2)} USD)`;
   return sell ? `fala sprzedaży: ${flow.sells} × razem ${flow.sellUsd.toFixed(2)} USD` : `fala kupna: ${flow.buys} × razem ${flow.buyUsd.toFixed(2)} USD`;
 }

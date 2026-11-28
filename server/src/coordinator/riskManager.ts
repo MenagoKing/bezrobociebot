@@ -25,6 +25,8 @@ export class RiskManager {
   private settings: SettingsService;
   private repo: Repository;
   private chains: ChainRegistry;
+  /** Karuzela do wyboru portfela przy remisie w zajętości — bez niej zawsze wygrywałby portfel o najniższym id. */
+  private wheel = 0;
 
   constructor(settings: SettingsService, repo: Repository, chains: ChainRegistry) {
     this.settings = settings;
@@ -50,7 +52,8 @@ export class RiskManager {
   /**
    * Wybór portfela do zakupu + pełna kontrola ryzyka. Portfel musi mieć wolne miejsce w limicie
    * „pozycji na portfel” (otwarte pozycje + zlecenia kupna w kolejce); najpierw najmniej zajęte,
-   * przy remisie główny. Zwraca pierwszy portfel, który przechodzi wszystkie kontrole (w tym saldo).
+   * przy remisie kolejny w karuzeli (żeby przy szybkiej rotacji pozycji portfel o najniższym id
+   * nie wygrywał za każdym razem). Zwraca pierwszy portfel, który przechodzi wszystkie kontrole (w tym saldo).
    */
   checkBuyOnWallets(p: BuyParams & { wallets: WalletBalance[] }): RiskResult {
     if (p.wallets.length === 0) return { ok: false, reason: 'brak portfela do handlu (Konto i portfel)' };
@@ -61,9 +64,13 @@ export class RiskManager {
     for (const o of this.repo.listOrders({ sessionId: p.session.id, statuses: ['pending', 'executing'], limit: 1000 })) {
       if (o.side === 'buy') bump(o.walletId);
     }
+    const n = p.wallets.length;
+    const wheel = this.wheel;
+    this.wheel = (this.wheel + 1) % n;
+    const turn = (id: number) => (((id - wheel) % n) + n) % n;
     const free = p.wallets
       .filter((w) => max === 0 || (usage.get(w.id) ?? 0) < max)
-      .sort((a, b) => (usage.get(a.id) ?? 0) - (usage.get(b.id) ?? 0) || a.id - b.id);
+      .sort((a, b) => (usage.get(a.id) ?? 0) - (usage.get(b.id) ?? 0) || turn(a.id) - turn(b.id));
     if (free.length === 0) {
       return { ok: false, reason: `wszystkie portfele (${p.wallets.length}) mają już ${max} otw. poz. — limit na portfel` };
     }
