@@ -10,7 +10,11 @@ import type { MarketService } from '../market/marketService.ts';
 import type { StatsService } from '../services/statsService.ts';
 import type { OrderQueue } from './orderQueue.ts';
 import { StateMachine } from './stateMachine.ts';
+import type { EntryDecision } from './strategy.ts';
 import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, lastTradeSignal, pickCooldownSeconds, pickFlowDominance, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
+
+/** Maks. losowe opóźnienie startu zakupu w wachlarzu (na portfel) — rozkłada wiele portfeli w czasie zamiast otwierać je co do milisekundy. */
+const ENTRY_SPREAD_MS = 6000;
 
 export interface EngineDeps {
   bus: EventBus;
@@ -186,6 +190,51 @@ export class BotEngine {
     return { ...cfg, buyCooldownSeconds: this.activeCooldownSeconds };
   }
 
+  /**
+   * Wachlarz zakupów: gdy jest sygnał wejścia, otwiera pozycje na tylu wolnych portfelach naraz, ile pozwalają
+   * limity ryzyka i liczba wolnych portfeli — nie tylko na jednym. `decide` jest wywoływane raz na próbę (każda
+   * losuje nową kwotę); pierwsza próba ma już potwierdzony cooldown i scenariusz/sygnał, więc kolejne mogą je
+   * pomijać (patrz wywołujący). Ten sam portfel nigdy nie dostaje dwóch zleceń naraz — kolejka serializuje per portfel.
+   */
+  private fanOutBuys(ctx: {
+    session: SessionRecord;
+    open: Position[];
+    snapshot: MarketSnapshot;
+    stats: SessionStats;
+    busyWalletIds: Set<number>;
+    decide: () => EntryDecision;
+  }): { opened: number; lastReason: string | null; lastUsd: number; lastWalletId: number | null } {
+    const { queue, risk } = this.d;
+    let opened = 0;
+    let lastReason: string | null = null;
+    let lastUsd = 0;
+    let lastWalletId: number | null = null;
+    for (;;) {
+      const decision = ctx.decide();
+      if (decision.action === 'skip') {
+        if (opened === 0) lastReason = decision.reason;
+        break;
+      }
+      const wallets = this.d.getWallets(ctx.session).filter((w) => !ctx.busyWalletIds.has(w.id));
+      if (!wallets.length) break;
+      const check = risk.checkBuyOnWallets({ session: ctx.session, usd: decision.usd, solUsd: ctx.snapshot.solUsd, stats: ctx.stats, openPositions: ctx.open, wallets, manual: false });
+      if (!check.ok) {
+        if (opened === 0) lastReason = `ryzyko: ${check.reason}`;
+        break;
+      }
+      ctx.busyWalletIds.add(check.walletId);
+      // losowe opóźnienie startu — bez tego wszystkie portfele otwierałyby pozycje co do milisekundy,
+      // a potem (mając ten sam moment otwarcia) tak samo razem dobijałyby do maks. czasu trzymania
+      const notBeforeMs = Math.round(Math.random() * ENTRY_SPREAD_MS);
+      queue.enqueue({ sessionId: ctx.session.id, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason, notBeforeMs });
+      opened++;
+      lastReason = decision.reason;
+      lastUsd = decision.usd;
+      lastWalletId = check.walletId;
+    }
+    return { opened, lastReason, lastUsd, lastWalletId };
+  }
+
   private onOrder(order: Order): void {
     if (order.sessionId !== this.sessionId) return;
     if (order.status === 'filled') {
@@ -249,7 +298,6 @@ export class BotEngine {
       if (now < this.errorUntil) return;
       this.settle('automatyczne wznowienie po błędzie');
     }
-    if (queue.hasActive(sid)) return;
     if (!fresh || !snapshot) return this.setSignal('dane rynkowe nieaktualne — decyzje wstrzymane');
 
     const price = snapshot.priceSol;
@@ -286,25 +334,35 @@ export class BotEngine {
     }
     if (exits) return this.setSignal(`wyjście z ${exits} poz.`);
 
-    const decision = evaluateEntry({ analysis, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(cfg.trading) });
-    if (decision.action === 'skip') return this.setSignal(decision.reason);
+    const probe = evaluateEntry({ analysis, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(cfg.trading) });
+    if (probe.action === 'skip') return this.setSignal(probe.reason);
 
-    const check = risk.checkBuyOnWallets({
+    const busyWalletIds = new Set(queue.activeOrders(sid).map((o) => o.walletId));
+    let first = true;
+    const result = this.fanOutBuys({
       session,
-      usd: decision.usd,
-      solUsd: snapshot.solUsd,
+      open,
+      snapshot,
       stats: st,
-      openPositions: open,
-      wallets: this.d.getWallets(session),
-      manual: false,
+      busyWalletIds,
+      decide: () => {
+        if (first) {
+          first = false;
+          return probe;
+        }
+        return evaluateEntry({ analysis, snapshot, openPositions: open, lastBuyAt: null, now, cfg: this.cooldownCfg(cfg.trading) });
+      },
     });
-    if (!check.ok) return this.setSignal(`ryzyko: ${check.reason}`);
+    if (result.opened === 0) return this.setSignal(result.lastReason ?? 'brak wolnych portfeli');
 
     this.lastBuyAt = now;
     this.activeCooldownSeconds = pickCooldownSeconds(cfg.trading);
-    queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
-    const where = check.walletId ? ` z portfela #${check.walletId}` : '';
-    this.setSignal(`sygnał kupna ${decision.usd.toFixed(2)} USD${where} (${analysis?.scenario})`);
+    if (result.opened === 1) {
+      const where = result.lastWalletId ? ` z portfela #${result.lastWalletId}` : '';
+      this.setSignal(`sygnał kupna ${result.lastUsd.toFixed(2)} USD${where} (${analysis?.scenario})`);
+    } else {
+      this.setSignal(`sygnał kupna → otwarto ${result.opened} poz. naraz (${analysis?.scenario})`);
+    }
   }
 
   /**
@@ -312,7 +370,7 @@ export class BotEngine {
    * fala kupna → sprzedaż najbardziej zyskownej pozycji. TP/SL każdej pozycji liczone na bieżąco ze zmienności i kosztów.
    */
   private evaluateFlow(c: { sid: number; session: SessionRecord; cfg: AppSettings; snapshot: MarketSnapshot; analysis: MarketAnalysis | null; open: Position[]; stats: SessionStats; now: number }): void {
-    const { market, queue, risk } = this.d;
+    const { market, queue } = this.d;
     const { sid, session, cfg, snapshot, analysis, open, now } = c;
     const t = cfg.trading;
     const trades = market.trades;
@@ -397,25 +455,37 @@ export class BotEngine {
       return this.setSignal(open.length ? `${flowTriggerText(flow)}, ale żadna pozycja nie jest na plusie po kosztach — trzymam` : `${flowTriggerText(flow)} — nie mam pozycji do sprzedania`);
     }
 
-    // 3. rynek sprzedaje → kup losową kwotę
-    const decision = evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(fc) });
-    if (decision.action === 'skip') return this.setSignal(flow.signal === 'buy' ? `${flowTriggerText(flow)}, ale nie kupuję — ${decision.reason}` : decision.reason);
-    const check = risk.checkBuyOnWallets({
+    // 3. rynek sprzedaje → kup losową kwotę (na tylu wolnych portfelach naraz, ile pozwalają limity ryzyka)
+    const probe = evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(fc) });
+    if (probe.action === 'skip') return this.setSignal(flow.signal === 'buy' ? `${flowTriggerText(flow)}, ale nie kupuję — ${probe.reason}` : probe.reason);
+
+    const busyWalletIds = new Set(queue.activeOrders(sid).map((o) => o.walletId));
+    let first = true;
+    const result = this.fanOutBuys({
       session,
-      usd: decision.usd,
-      solUsd: snapshot.solUsd,
+      open,
+      snapshot,
       stats: c.stats,
-      openPositions: open,
-      wallets: this.d.getWallets(session),
-      manual: false,
+      busyWalletIds,
+      decide: () => {
+        if (first) {
+          first = false;
+          return probe;
+        }
+        return evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: null, now, cfg: this.cooldownCfg(fc) });
+      },
     });
-    if (!check.ok) return this.setSignal(`${flowTriggerText(flow)}, ale nie kupuję — ${check.reason}`);
+    if (result.opened === 0) return this.setSignal(`${flowTriggerText(flow)}, ale nie kupuję — ${result.lastReason}`);
+
     this.lastBuyAt = now;
     this.activeCooldownSeconds = pickCooldownSeconds(t);
     this.flowConsumedTs = flow.newestTs;
     this.flowIdleSince = null;
-    queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
-    const where = check.walletId ? ` z portfela #${check.walletId}` : '';
-    this.setSignal(`${flowTriggerText(flow)} → kupno ${decision.usd.toFixed(2)} USD${where}`);
+    if (result.opened === 1) {
+      const where = result.lastWalletId ? ` z portfela #${result.lastWalletId}` : '';
+      this.setSignal(`${flowTriggerText(flow)} → kupno ${result.lastUsd.toFixed(2)} USD${where}`);
+    } else {
+      this.setSignal(`${flowTriggerText(flow)} → otwarto ${result.opened} poz. naraz`);
+    }
   }
 }

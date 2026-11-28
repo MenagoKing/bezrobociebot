@@ -123,8 +123,24 @@ export class WalletMonitor {
     const evmChain = this.evmChain();
     const token = this.market.token;
     const liveFeed = this.market.feed.source === 'live';
+    const wallets = this.account.get().tradingWallets;
+
+    // Salda SOL wszystkich portfeli w jednym (albo kilku, przy >100) zapytaniu zamiast osobno na każdy —
+    // dziesiątki równoległych getBalance zalewają RPC i kończą się HTTP 429, niezależnie od dostawcy.
+    const solanaAddresses = wallets.filter((w) => w.kind === 'solana').map((w) => w.address);
+    let solanaBalances: Map<string, number> | null = null;
+    let solanaBalancesError: string | null = null;
+    if (solanaAddresses.length) {
+      try {
+        solanaBalances = await this.rpc.getMultipleBalancesLamports(solanaAddresses);
+      } catch (err) {
+        this.errors.record('wallet.extra', err, { level: 'warn', throttleMs: 300_000 });
+        solanaBalancesError = errorMessage(err);
+      }
+    }
+
     return Promise.all(
-      this.account.get().tradingWallets.map(async (w): Promise<ExtraWalletInfo> => {
+      wallets.map(async (w): Promise<ExtraWalletInfo> => {
         const chain = w.kind === 'solana' ? SOLANA : evmChain;
         const base: ExtraWalletInfo = {
           id: w.id,
@@ -139,12 +155,19 @@ export class WalletMonitor {
         };
         if (!chain) return { ...base, error: 'brak włączonej sieci EVM' };
         const withToken = !!token && token.chain === chain && liveFeed;
-        try {
-          if (w.kind === 'solana') {
-            const lamports = await this.rpc.getBalanceLamports(w.address);
+        const prev = () => this.state.extra.find((x) => x.id === w.id && x.chain === chain);
+        if (w.kind === 'solana') {
+          if (solanaBalancesError) return { ...base, nativeBalance: prev()?.nativeBalance ?? null, error: solanaBalancesError };
+          const lamports = solanaBalances!.get(w.address) ?? 0;
+          try {
             const bal = withToken ? await this.rpc.getTokenBalance(w.address, token.address) : null;
             return { ...base, nativeBalance: lamports / 1e9, tokenBalance: bal ? bal.ui : null };
+          } catch (err) {
+            this.errors.record('wallet.extra', err, { level: 'warn', throttleMs: 300_000 });
+            return { ...base, nativeBalance: lamports / 1e9, tokenBalance: prev()?.tokenBalance ?? null, error: errorMessage(err) };
           }
+        }
+        try {
           const pub = this.evmClients.public(chain);
           const wei = await pub.getBalance({ address: w.address as Hex });
           let tokenBalance: number | null = null;
@@ -158,8 +181,7 @@ export class WalletMonitor {
           return { ...base, nativeBalance: Number(wei) / 1e18, tokenBalance };
         } catch (err) {
           this.errors.record('wallet.extra', err, { level: 'warn', throttleMs: 300_000 });
-          const prev = this.state.extra.find((x) => x.id === w.id && x.chain === chain);
-          return { ...base, nativeBalance: prev?.nativeBalance ?? null, error: errorMessage(err) };
+          return { ...base, nativeBalance: prev()?.nativeBalance ?? null, error: errorMessage(err) };
         }
       }),
     );

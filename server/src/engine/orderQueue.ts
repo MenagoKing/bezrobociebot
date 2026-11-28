@@ -9,6 +9,8 @@ import type { MarketService } from '../market/marketService.ts';
 import type { Ledger, LedgerResult } from './ledger.ts';
 
 const EXECUTABLE_SESSION = new Set(['running', 'paused', 'stopping']);
+/** Ile zleceń naraz (różne portfele) może wykonywać się równolegle — ochrona przed zalaniem RPC przy wielu portfelach. */
+const MAX_CONCURRENT_ORDERS = 10;
 
 export interface OrderQueueDeps {
   repo: Repository;
@@ -21,13 +23,20 @@ export interface OrderQueueDeps {
 }
 
 /**
- * Trwała kolejka zleceń: zapis w bazie, wykonanie szeregowe (jeden portfel → brak wyścigów sald),
+ * Trwała kolejka zleceń: zapis w bazie, wykonanie równoległe między portfelami (różne portfele naraz —
+ * do MAX_CONCURRENT_ORDERS jednocześnie), ale szeregowe na tym samym portfelu (brak wyścigów sald),
  * ponawianie z wykładniczym odstępem, priorytety (likwidacja awaryjna przed resztą).
  */
 export class OrderQueue {
-  private processing = false;
+  private dispatching = false;
+  /** Portfele z aktualnie wykonywanym zleceniem (`sessionId:walletId`) — tyle blokuje równoległość, nic więcej. */
+  private busy = new Set<string>();
   private wakeTimer: NodeJS.Timeout | null = null;
   private d: OrderQueueDeps;
+
+  private key(sessionId: number, walletId: number): string {
+    return `${sessionId}:${walletId}`;
+  }
 
   constructor(deps: OrderQueueDeps) {
     this.d = deps;
@@ -45,6 +54,8 @@ export class OrderQueue {
     positionId?: number | null;
     reason: string;
     priority?: number;
+    /** Opóźnia start wykonania (nie samo zapisanie) — do rozkładania wachlarza zakupów na kilku portfelach w czasie. */
+    notBeforeMs?: number;
   }): Order {
     let walletId = o.walletId ?? MAIN_WALLET_ID;
     if (o.side === 'sell' && o.positionId) {
@@ -62,6 +73,7 @@ export class OrderQueue {
       positionId: o.positionId ?? null,
       reason: o.reason,
       priority: o.priority,
+      notBeforeMs: o.notBeforeMs,
     });
     this.d.bus.emit('order.updated', order);
     this.kick();
@@ -72,31 +84,52 @@ export class OrderQueue {
     return this.d.repo.listOrders({ sessionId, statuses: ['pending', 'executing'], limit: 1 }).length > 0;
   }
 
+  /** Czy KONKRETNY portfel ma teraz zlecenie w toku — inne portfele tej samej sesji mogą dostać nowe zlecenia równolegle. */
+  hasActiveWallet(sessionId: number, walletId: number): boolean {
+    if (this.busy.has(this.key(sessionId, walletId))) return true;
+    return this.d.repo.listOrders({ sessionId, statuses: ['pending', 'executing'], limit: 1000 }).some((o) => o.walletId === walletId);
+  }
+
   activeOrders(sessionId: number): Order[] {
     return this.d.repo.listOrders({ sessionId, statuses: ['pending', 'executing'] });
   }
 
   kick(): void {
-    if (!this.processing) setImmediate(() => void this.process());
+    this.dispatch();
   }
 
-  private async process(): Promise<void> {
-    if (this.processing) return;
-    this.processing = true;
-    if (this.wakeTimer) clearTimeout(this.wakeTimer);
-    this.wakeTimer = null;
+  /**
+   * Odpala wykonanie dla każdego wolnego portfela z gotowym zleceniem — niezależne portfele równolegle
+   * (do MAX_CONCURRENT_ORDERS naraz), ten sam portfel zawsze tylko jedno zlecenie na raz. Zastępuje dawną
+   * jedną globalną kolejkę sekwencyjną: kilkadziesiąt portfeli może handlować naraz zamiast czekać w rzędzie.
+   */
+  private dispatch(): void {
+    if (this.dispatching) return; // ktoś już odpala nową pracę w tym samym przebiegu — doda ją ten sam przebieg
+    this.dispatching = true;
     try {
-      for (;;) {
-        const next = this.d.repo.nextPendingOrder(Date.now());
-        if (!next) break;
-        await this.execute(next);
+      if (this.wakeTimer) {
+        clearTimeout(this.wakeTimer);
+        this.wakeTimer = null;
       }
+      if (this.busy.size < MAX_CONCURRENT_ORDERS) {
+        const ready = this.d.repo.nextPendingOrdersByWallet(Date.now());
+        for (const order of ready) {
+          if (this.busy.size >= MAX_CONCURRENT_ORDERS) break;
+          const key = this.key(order.sessionId, order.walletId);
+          if (this.busy.has(key)) continue;
+          this.busy.add(key);
+          void this.execute(order).finally(() => {
+            this.busy.delete(key);
+            this.kick(); // portfel wolny — sprawdź, czy ma kolejne zlecenie (albo inny portfel czeka)
+          });
+        }
+      }
+      const at = this.d.repo.nextPendingAttemptAt();
+      if (at !== null) this.wakeTimer = setTimeout(() => this.kick(), Math.max(50, at - Date.now()));
     } catch (err) {
       this.d.errors.record('orders.loop', err);
     } finally {
-      this.processing = false;
-      const at = this.d.repo.nextPendingAttemptAt();
-      if (at !== null) this.wakeTimer = setTimeout(() => void this.process(), Math.max(50, at - Date.now()));
+      this.dispatching = false;
     }
   }
 

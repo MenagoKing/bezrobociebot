@@ -592,6 +592,8 @@ export class Repository {
     positionId: number | null;
     reason: string;
     priority?: number;
+    /** Zlecenie czeka w kolejce od razu (widoczne, rezerwuje limity), ale kolejka nie zacznie go wykonywać przed tym czasem — do rozkładania wachlarza zakupów w czasie. */
+    notBeforeMs?: number;
   }): Order {
     const now = Date.now();
     const { lastInsertRowid } = this.db.run(
@@ -604,7 +606,7 @@ export class Repository {
       o.positionId,
       o.reason,
       o.priority ?? 0,
-      now,
+      now + (o.notBeforeMs ?? 0),
       now,
       now,
     );
@@ -635,6 +637,25 @@ export class Repository {
       now,
     );
     return r ? mapOrder(r) : null;
+  }
+
+  /**
+   * Jedno najlepsze gotowe zlecenie na KAŻDY portfel, który ma coś w kolejce — do równoległego wykonania
+   * (różne portfele naraz; ten sam portfel ma tu zawsze tylko jedno zlecenie, więc zostaje szeregowo).
+   */
+  nextPendingOrdersByWallet(now: number): Order[] {
+    const rows = this.db.all<Row>(
+      `SELECT * FROM orders o WHERE status = 'pending' AND next_attempt_at <= ?
+       AND id = (
+         SELECT o2.id FROM orders o2
+         WHERE o2.session_id = o.session_id AND o2.wallet_id = o.wallet_id AND o2.status = 'pending' AND o2.next_attempt_at <= ?
+         ORDER BY o2.priority DESC, o2.id ASC LIMIT 1
+       )
+       ORDER BY priority DESC, id ASC`,
+      now,
+      now,
+    );
+    return rows.map(mapOrder);
   }
 
   nextPendingAttemptAt(): number | null {

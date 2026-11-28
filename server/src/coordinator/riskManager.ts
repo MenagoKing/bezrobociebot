@@ -61,9 +61,14 @@ export class RiskManager {
     const usage = new Map<number, number>();
     const bump = (id: number) => usage.set(id, (usage.get(id) ?? 0) + 1);
     for (const pos of p.openPositions) bump(pos.walletId);
-    for (const o of this.repo.listOrders({ sessionId: p.session.id, statuses: ['pending', 'executing'], limit: 1000 })) {
-      if (o.side === 'buy') bump(o.walletId);
-    }
+    // zlecenia kupna już w kolejce (innych portfeli z tego samego cyklu albo wcześniejsze, jeszcze nie wykonane) —
+    // liczą się do limitów tak samo jak otwarte pozycje, inaczej wiele portfeli naraz mogłoby razem przebić limit,
+    // zanim którekolwiek z ich zleceń się wykona (wyścig przy równoległym wykonaniu wielu portfeli)
+    const pendingOrders = this.repo.listOrders({ sessionId: p.session.id, statuses: ['pending', 'executing'], limit: 1000 });
+    const pendingBuyValueSol = pendingOrders.filter((o) => o.side === 'buy').reduce((a, o) => a + (o.valueSol ?? 0), 0);
+    const pendingOrderCount = pendingOrders.length;
+    const pendingBuyCount = pendingOrders.filter((o) => o.side === 'buy').length;
+    for (const o of pendingOrders) if (o.side === 'buy') bump(o.walletId);
     const n = p.wallets.length;
     const wheel = this.wheel;
     this.wheel = (this.wheel + 1) % n;
@@ -76,31 +81,31 @@ export class RiskManager {
     }
     let first: RiskResult | null = null;
     for (const w of free) {
-      const r = this.checkBuy({ ...p, walletId: w.id, balanceSol: w.balanceSol });
+      const r = this.checkBuy({ ...p, walletId: w.id, balanceSol: w.balanceSol, pendingBuyValueSol, pendingOrderCount, pendingBuyCount });
       if (r.ok) return r;
       first ??= r;
     }
     return first!;
   }
 
-  checkBuy(p: BuyParams & { walletId: number; balanceSol: number | null }): RiskResult {
+  checkBuy(p: BuyParams & { walletId: number; balanceSol: number | null; pendingBuyValueSol?: number; pendingOrderCount?: number; pendingBuyCount?: number }): RiskResult {
     const { trading: t, risk: r } = this.settings.get();
     const allowedStatus = p.manual ? ['running', 'paused'] : ['running'];
     if (!allowedStatus.includes(p.session.status)) return { ok: false, reason: `sesja w stanie ${p.session.status}` };
     if (!(p.solUsd > 0)) return { ok: false, reason: 'brak kursu waluty natywnej w USD' };
     if (p.usd < t.minTradeUsd) return { ok: false, reason: `kwota poniżej minimum ${t.minTradeUsd} USD` };
     if (p.usd > t.maxTradeUsd) return { ok: false, reason: `kwota powyżej maksimum ${t.maxTradeUsd} USD` };
-    if (p.openPositions.length >= t.maxOpenPositions) return { ok: false, reason: 'limit otwartych pozycji' };
+    if (p.openPositions.length + (p.pendingBuyCount ?? 0) >= t.maxOpenPositions) return { ok: false, reason: 'limit otwartych pozycji' };
 
     const breach = this.checkLimits(p.stats);
     if (breach) return { ok: false, reason: breach };
 
-    if (this.repo.countTrades(p.session.id) >= r.maxTradesPerSession) return { ok: false, reason: 'limit transakcji w sesji' };
-    if (this.repo.countTrades(p.session.id, Date.now() - 3600_000) >= r.maxTradesPerHour) {
+    if (this.repo.countTrades(p.session.id) + (p.pendingOrderCount ?? 0) >= r.maxTradesPerSession) return { ok: false, reason: 'limit transakcji w sesji' };
+    if (this.repo.countTrades(p.session.id, Date.now() - 3600_000) + (p.pendingOrderCount ?? 0) >= r.maxTradesPerHour) {
       return { ok: false, reason: 'limit transakcji na godzinę' };
     }
 
-    const deployedUsd = p.openPositions.reduce((a, x) => a + x.costSol, 0) * p.solUsd;
+    const deployedUsd = (p.openPositions.reduce((a, x) => a + x.costSol, 0) + (p.pendingBuyValueSol ?? 0)) * p.solUsd;
     if (deployedUsd + p.usd > r.maxDeployedUsd + 1e-9) {
       return { ok: false, reason: `limit kapitału w pozycjach (${r.maxDeployedUsd} USD)` };
     }

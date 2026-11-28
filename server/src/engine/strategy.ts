@@ -64,6 +64,16 @@ export function positionPnlPct(position: Position, priceSol: number): number {
 }
 
 /**
+ * Rozrzut maks. czasu trzymania per pozycja (deterministyczny z id pozycji, ±25%) — żeby pozycje otwarte
+ * prawie naraz (wiele portfeli w jednym wachlarzu) nie wygasały co do sekundy razem, tylko rozłożone w czasie.
+ */
+function maxHoldJitter(positionId: number): number {
+  const h = Math.sin(positionId * 12.9898) * 43758.5453;
+  const frac = h - Math.floor(h);
+  return 0.75 + frac * 0.5;
+}
+
+/**
  * Strategia wyjścia. Twardy stop-loss działa zawsze; pozostałe reguły dopiero
  * po minimalnym czasie utrzymywania pozycji.
  */
@@ -78,7 +88,7 @@ export function evaluateExit(ctx: { position: Position; priceSol: number; analys
   if (cfg.trailingStopPct > 0 && position.peakPriceSol > position.entryPriceSol && priceSol <= position.peakPriceSol * (1 - cfg.trailingStopPct / 100)) {
     return 'strategy:exit:trailing_stop';
   }
-  if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds) return 'strategy:exit:max_hold_time';
+  if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds * maxHoldJitter(position.id)) return 'strategy:exit:max_hold_time';
   if (analysis && !analysis.insufficientData && cfg.exitOnScenarios.includes(analysis.scenario)) {
     return `strategy:exit:scenario_${analysis.scenario}`;
   }
@@ -310,7 +320,7 @@ export function evaluateFlowExit(ctx: { position: Position; priceSol: number; le
   if (heldSec < cfg.minHoldSeconds) return null;
   if (pnl >= levels.takeProfitPct) return 'strategy:exit:dynamic_take_profit';
   if (pnl <= -levels.stopLossPct) return 'strategy:exit:dynamic_stop_loss';
-  if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds) return 'strategy:exit:max_hold_time';
+  if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds * maxHoldJitter(position.id)) return 'strategy:exit:max_hold_time';
   return null;
 }
 

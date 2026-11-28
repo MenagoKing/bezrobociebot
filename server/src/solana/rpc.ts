@@ -54,6 +54,21 @@ export class SolanaRpc {
     return r.value;
   }
 
+  /**
+   * Salda SOL wielu adresów w jednym zapytaniu (getMultipleAccounts, limit 100 adresów/zapytanie —
+   * dłuższe listy lecą kolejnymi zapytaniami pod rząd, nie równolegle). Zamiast N równoległych getBalance,
+   * które przy dziesiątkach portfeli naraz zalewają RPC i kończą się HTTP 429.
+   */
+  async getMultipleBalancesLamports(addresses: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    for (let i = 0; i < addresses.length; i += 100) {
+      const chunk = addresses.slice(i, i + 100);
+      const r = await this.call<{ value: ({ lamports: number } | null)[] }>('getMultipleAccounts', [chunk, { commitment: 'confirmed' }]);
+      chunk.forEach((addr, idx) => out.set(addr, r.value[idx]?.lamports ?? 0));
+    }
+    return out;
+  }
+
   /** Suma sald tokena (wszystkie konta danego właściciela dla danego minta). */
   async getTokenBalance(owner: string, mint: string): Promise<{ raw: bigint; ui: number; decimals: number }> {
     const r = await this.call<{
