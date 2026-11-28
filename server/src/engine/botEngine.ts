@@ -319,19 +319,21 @@ export class BotEngine {
     const levelsFor = (p: Position) => levels(p.costSol);
     let flow = readFlow(trades, { now, consumedTs: this.flowConsumedTs, cfg: fc });
 
-    // bezczynność: długo bez sygnału → reaguj na ostatnią znaną transakcję na rynku, nawet poniżej normalnych progów
-    // i niezależnie od świeżości feedu (np. pula bez wsparcia GeckoTerminal dla transakcji — inaczej Kontra nigdy by nie ruszyła)
-    if (flow.signal) {
-      this.flowIdleSince = null;
-    } else {
-      if (this.flowIdleSince == null) this.flowIdleSince = now;
-      if (fc.flowIdleEnabled && now - this.flowIdleSince >= fc.flowIdleSeconds * 1000) {
+    // bezczynność: licznik mierzy czas od ostatniej FAKTYCZNEJ reakcji bota (zerowany tylko przy udanym zleceniu
+    // niżej), nie od samego pojawienia się sygnału — inaczej sygnał sprzedaży bez pozycji do sprzedania (sygnał
+    // jest, ale nic się nie dzieje) trzymałby licznik wiecznie wyzerowany i bot nigdy by nie spróbował kupić
+    if (this.flowIdleSince == null) this.flowIdleSince = now;
+    if (fc.flowIdleEnabled && now - this.flowIdleSince >= fc.flowIdleSeconds * 1000) {
+      if (!flow.signal) {
         const forced = lastTradeSignal(trades, fc, now);
         if (forced) flow = { ...flow, signal: forced.signal, trigger: 'idle', avgTriggerUsd: forced.usd };
         else if (open.length === 0) {
           // zupełny brak danych o transakcjach, a bot nie ma żadnej pozycji — mimo to próbuje otworzyć pierwszą
           flow = { ...flow, signal: 'buy', trigger: 'idle', avgTriggerUsd: (fc.minTradeUsd + fc.maxTradeUsd) / 2 };
         }
+      } else if (flow.signal === 'sell' && open.length === 0) {
+        // sygnał sprzedaży jest bez znaczenia, gdy nie ma żadnej otwartej pozycji — po bezczynności spróbuj kupić
+        flow = { ...flow, signal: 'buy', trigger: 'idle', avgTriggerUsd: (fc.minTradeUsd + fc.maxTradeUsd) / 2 };
       }
     }
 

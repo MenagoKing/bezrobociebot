@@ -286,6 +286,43 @@ test('silnik: po dłuższej bezczynności reaguje na ostatnią transakcję na ry
   await ctx.coordinator.stop({ liquidate: true });
 });
 
+test('silnik: sygnał sprzedaży bez żadnej pozycji nie blokuje bota na zawsze — po bezczynności i tak kupuje', async () => {
+  await ctx.coordinator.init();
+  // flowTriggerCount: 1 — jak w realnej, bardzo czułej konfiguracji: każda pojedyncza transakcja od razu daje sygnał
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowTriggerCount: 1,
+    flowQuietEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 5,
+  });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+
+  const t = Date.now();
+  // rynek kupuje → sygnał sprzedaży, ale bot nie ma żadnej pozycji — bez poprawki sygnał ten trzymałby
+  // licznik bezczynności wiecznie wyzerowany i bot nigdy by nie spróbował kupić
+  ctx.market.trades.push({ id: 'deadlock-1', ts: t - 1000, side: 'buy', usd: 60, priceUsd: 0.0001, wallet: 'z1', own: false });
+  ctx.engine.evaluate();
+  assert.equal(ctx.queue.activeOrders(session.id).length, 0, 'sygnał sprzedaży bez pozycji nie ma czego sprzedać');
+  assert.match(ctx.engine.snapshot().lastSignal ?? '', /nie mam pozycji do sprzedania/);
+
+  await sleep(5200);
+  ctx.engine.evaluate(); // bezczynność dłuższa niż flowIdleSeconds → mimo wiszącego sygnału sprzedaży bot próbuje kupić
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 1);
+  assert.match(ctx.engine.snapshot().lastSignal ?? '', /bezczynność.*kupno/);
+
+  await ctx.coordinator.stop({ liquidate: true });
+});
+
 test('odmiana liczby transakcji w opisach sygnału', () => {
   assert.deepEqual(
     [1, 3, 5, 12, 22, 25].map((n) => tradesWord(n, 'sell')),
