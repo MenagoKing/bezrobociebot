@@ -167,10 +167,12 @@ test('dynamiczne TP/SL: rosną ze zmiennością, TP zawsze pokrywa koszt wyjści
 });
 
 test('wyjście: dynamiczne TP/SL po min. czasie; fala kupna sprzedaje tylko pozycję na plusie', () => {
+  // progi TP/SL mają niewielki losowy rozrzut per pozycja (±20%, patrz exitLevelJitter) — ceny tu dają zapas
+  // ponad najgorszy wariant rozrzutu, żeby test nie zależał od id pozycji
   const levels = { takeProfitPct: 8, stopLossPct: 5, volatilityPct: 4, exitCostPct: 1.6 };
-  assert.equal(evaluateFlowExit({ position: position(), priceSol: 0.00109, levels, now, cfg }), 'strategy:exit:dynamic_take_profit');
-  assert.equal(evaluateFlowExit({ position: position(), priceSol: 0.00094, levels, now, cfg }), 'strategy:exit:dynamic_stop_loss');
-  assert.equal(evaluateFlowExit({ position: position({ openedAt: now - 2000 }), priceSol: 0.00109, levels, now, cfg }), null);
+  assert.equal(evaluateFlowExit({ position: position(), priceSol: 0.0011, levels, now, cfg }), 'strategy:exit:dynamic_take_profit');
+  assert.equal(evaluateFlowExit({ position: position(), priceSol: 0.0009, levels, now, cfg }), 'strategy:exit:dynamic_stop_loss');
+  assert.equal(evaluateFlowExit({ position: position({ openedAt: now - 2000 }), priceSol: 0.0011, levels, now, cfg }), null);
   const loser = position({ id: 1, costSol: 1.2 }); // −17%
   const small = position({ id: 2, costSol: 0.99 }); // +1% — poniżej kosztów wyjścia
   const winner = position({ id: 3, costSol: 0.95 }); // +5,3%

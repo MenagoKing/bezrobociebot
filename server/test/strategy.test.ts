@@ -46,9 +46,11 @@ test('min. czas trzymania blokuje TP/SL, ale nie twardy stop-loss', () => {
 });
 
 test('take profit, stop loss, trailing stop i wyjście na scenariuszu', () => {
-  assert.equal(evaluateExit({ position: position(), priceSol: 0.00116, analysis: null, now, cfg }), 'strategy:exit:take_profit');
-  assert.equal(evaluateExit({ position: position(), priceSol: 0.00089, analysis: null, now, cfg }), 'strategy:exit:stop_loss');
-  assert.equal(evaluateExit({ position: position({ peakPriceSol: 0.00112 }), priceSol: 0.00102, analysis: null, now, cfg }), 'strategy:exit:trailing_stop');
+  // progi TP/SL/trailing mają niewielki losowy rozrzut per pozycja (±20%, patrz exitLevelJitter) — ceny tu
+  // dają zapas ponad najgorszy wariant rozrzutu, żeby test nie zależał od id pozycji
+  assert.equal(evaluateExit({ position: position(), priceSol: 0.00125, analysis: null, now, cfg }), 'strategy:exit:take_profit');
+  assert.equal(evaluateExit({ position: position(), priceSol: 0.0008, analysis: null, now, cfg }), 'strategy:exit:stop_loss');
+  assert.equal(evaluateExit({ position: position({ peakPriceSol: 0.00112 }), priceSol: 0.00098, analysis: null, now, cfg }), 'strategy:exit:trailing_stop');
   assert.equal(evaluateExit({ position: position(), priceSol: 0.001, analysis: analysis('DOWNTREND'), now, cfg }), 'strategy:exit:scenario_DOWNTREND');
 });
 

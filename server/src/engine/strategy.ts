@@ -63,14 +63,27 @@ export function positionPnlPct(position: Position, priceSol: number): number {
   return ((position.amount * priceSol) / position.costSol - 1) * 100;
 }
 
+/** Deterministyczny rozrzut [0,1) z id pozycji i „soli” — różne zastosowania (czas, TP, SL…) dostają niezależne wartości. */
+function jitterUnit(positionId: number, salt: number): number {
+  const h = Math.sin(positionId * 12.9898 + salt * 78.233) * 43758.5453;
+  return h - Math.floor(h);
+}
+
 /**
  * Rozrzut maks. czasu trzymania per pozycja (deterministyczny z id pozycji, ±75%) — żeby pozycje otwarte
  * prawie naraz (wiele portfeli w jednym wachlarzu) nie wygasały co do sekundy razem, tylko rozłożone w czasie.
  */
 function maxHoldJitter(positionId: number): number {
-  const h = Math.sin(positionId * 12.9898) * 43758.5453;
-  const frac = h - Math.floor(h);
-  return 0.25 + frac * 1.5;
+  return 0.25 + jitterUnit(positionId, 0) * 1.5;
+}
+
+/**
+ * Rozrzut progu take-profit/stop-loss/trailing per pozycja (±20%) — pozycje kupione blisko siebie w czasie
+ * i po podobnej cenie mają prawie identyczne poziomy wyjścia; bez rozrzutu wszystkie przebijałyby próg
+ * przy tym samym ruchu ceny i sprzedawały się naraz. `salt` rozdziela TP/SL/trailing na niezależne wartości.
+ */
+function exitLevelJitter(positionId: number, salt: number): number {
+  return 0.8 + jitterUnit(positionId, salt) * 0.4;
 }
 
 /**
@@ -83,9 +96,13 @@ export function evaluateExit(ctx: { position: Position; priceSol: number; analys
   const heldSec = (ctx.now - position.openedAt) / 1000;
   if (cfg.hardStopLossPct > 0 && pnl <= -cfg.hardStopLossPct) return 'strategy:exit:hard_stop_loss';
   if (heldSec < cfg.minHoldSeconds) return null;
-  if (cfg.takeProfitPct > 0 && pnl >= cfg.takeProfitPct) return 'strategy:exit:take_profit';
-  if (cfg.stopLossPct > 0 && pnl <= -cfg.stopLossPct) return 'strategy:exit:stop_loss';
-  if (cfg.trailingStopPct > 0 && position.peakPriceSol > position.entryPriceSol && priceSol <= position.peakPriceSol * (1 - cfg.trailingStopPct / 100)) {
+  if (cfg.takeProfitPct > 0 && pnl >= cfg.takeProfitPct * exitLevelJitter(position.id, 1)) return 'strategy:exit:take_profit';
+  if (cfg.stopLossPct > 0 && pnl <= -cfg.stopLossPct * exitLevelJitter(position.id, 2)) return 'strategy:exit:stop_loss';
+  if (
+    cfg.trailingStopPct > 0 &&
+    position.peakPriceSol > position.entryPriceSol &&
+    priceSol <= position.peakPriceSol * (1 - (cfg.trailingStopPct * exitLevelJitter(position.id, 3)) / 100)
+  ) {
     return 'strategy:exit:trailing_stop';
   }
   if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds * maxHoldJitter(position.id)) return 'strategy:exit:max_hold_time';
@@ -318,8 +335,8 @@ export function evaluateFlowExit(ctx: { position: Position; priceSol: number; le
   const heldSec = (ctx.now - position.openedAt) / 1000;
   if (cfg.hardStopLossPct > 0 && pnl <= -cfg.hardStopLossPct) return 'strategy:exit:hard_stop_loss';
   if (heldSec < cfg.minHoldSeconds) return null;
-  if (pnl >= levels.takeProfitPct) return 'strategy:exit:dynamic_take_profit';
-  if (pnl <= -levels.stopLossPct) return 'strategy:exit:dynamic_stop_loss';
+  if (pnl >= levels.takeProfitPct * exitLevelJitter(position.id, 1)) return 'strategy:exit:dynamic_take_profit';
+  if (pnl <= -levels.stopLossPct * exitLevelJitter(position.id, 2)) return 'strategy:exit:dynamic_stop_loss';
   if (cfg.maxHoldSeconds > 0 && heldSec >= cfg.maxHoldSeconds * maxHoldJitter(position.id)) return 'strategy:exit:max_hold_time';
   return null;
 }
