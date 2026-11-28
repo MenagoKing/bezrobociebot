@@ -622,7 +622,19 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
   const [action, setAction] = useState<{ row: BotRow; type: 'key' | 'delete' | 'rename' | 'login' | 'phantom' } | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [rename, setRename] = useState('');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const rows = buildRows(account);
+  const selectableRows = rows.filter((r) => !(r.active && liveActive));
+  const allSelected = selectableRows.length > 0 && selectableRows.every((r) => selected.has(r.key));
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(selectableRows.map((r) => r.key)));
+  const toggleOne = (key: string) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      return n;
+    });
 
   const chainKey = (kind: WalletKind) => (kind === 'solana' ? 'solana' : (wallet.evm?.chain ?? evmChain?.key ?? 'robinhood'));
   const symbol = (kind: WalletKind) => (kind === 'solana' ? 'SOL' : (wallet.evm?.nativeSymbol ?? evmChain?.nativeSymbol ?? 'ETH'));
@@ -644,12 +656,33 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
     toast('Bot jest teraz aktywny', 'ok');
   };
 
+  const bulkDelete = async () => {
+    const toDelete = rows.filter((r) => selected.has(r.key));
+    for (const r of toDelete) {
+      const url = r.active ? `/api/account/secrets/${r.kind === 'solana' ? 'wallet_private_key' : 'evm_private_key'}/delete` : `/api/account/wallet-archive/${r.archiveId}/delete`;
+      // onChange od razu po każdym udanym usunięciu — błąd w środku serii nie gubi już wykonanych usunięć
+      onChange(await api.post<AccountInfo>(url));
+      setSelected((s) => {
+        const n = new Set(s);
+        n.delete(r.key);
+        return n;
+      });
+    }
+    setBulkDeleting(false);
+    toast(`Usunięto ${toDelete.length} botów`, 'ok');
+  };
+
   return (
     <Panel
       title={`Boty (${rows.length})`}
       flush
       actions={
         <>
+          {selected.size > 0 && (
+            <button className="btn btn-red btn-sm" disabled={liveActive} onClick={() => setBulkDeleting(true)}>
+              Usuń zaznaczone ({selected.size})
+            </button>
+          )}
           <ActionButton className="btn-icon" onClick={onRefresh} title="Odśwież listę botów i salda">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 11a8 8 0 1 0-2.3 5.7" />
@@ -668,6 +701,9 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
           <table className="bots-table">
             <thead>
               <tr>
+                <th style={{ width: 28 }}>
+                  <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Zaznacz wszystkie" />
+                </th>
                 <th>Bot</th>
                 <th>Źródło</th>
                 <th>Adres portfela (Solana)</th>
@@ -679,6 +715,9 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
             <tbody>
               {rows.map((r) => (
                 <tr key={r.key} className={r.active ? 'bot-active' : ''}>
+                  <td>
+                    <input type="checkbox" checked={selected.has(r.key)} disabled={r.active && liveActive} onChange={() => toggleOne(r.key)} aria-label={`Zaznacz ${nameOf(r)}`} />
+                  </td>
                   <td>
                     <div className="bot-name">
                       <span className="bot-avatar">
@@ -880,6 +919,28 @@ function BotsTable({ account, onChange, onRefresh }: { account: AccountInfo; onC
           </div>
         </Modal>
       )}
+
+      {bulkDeleting && (
+        <Modal
+          title={`Usuń ${selected.size} botów`}
+          onClose={() => setBulkDeleting(false)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setBulkDeleting(false)}>
+                Anuluj
+              </button>
+              <ActionButton className="btn-red" onClick={bulkDelete} success="Boty usunięte">
+                Usuń trwale ({selected.size})
+              </ActionButton>
+            </>
+          }
+        >
+          <div className="warn-box small">
+            Aplikacja usunie klucze wszystkich zaznaczonych portfeli. Jeśli są na nich środki, a nie masz własnych kopii kluczy, <b>stracisz do nich dostęp</b>. Najpierw wypłać
+            środki albo zapisz klucze (przycisk „Klucz” przy każdym bocie).
+          </div>
+        </Modal>
+      )}
     </Panel>
   );
 }
@@ -899,11 +960,24 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
   const [origin, setOrigin] = useState<BotSourceId | null>(null);
   const [label, setLabel] = useState('');
   const [key, setKey] = useState('');
+  const [count, setCount] = useState<number>(1);
+  const [progress, setProgress] = useState<number | null>(null);
   const [target, setTarget] = useState<{ wallet: TradingWallet; action: 'reveal' | 'delete' | 'rename' | 'phantom' } | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [rename, setRename] = useState('');
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const list = (account.tradingWallets ?? []).filter((w) => w.kind === 'solana');
   const lockTitle = liveActive ? 'Najpierw zakończ sesję live' : undefined;
+  const allSelected = list.length > 0 && list.every((w) => selected.has(w.id));
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(list.map((w) => w.id)));
+  const toggleOne = (id: number) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
   const closeAdd = () => {
     setAdding(false);
@@ -911,6 +985,7 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
     setKey('');
     setOrigin(null);
     setSource('generate');
+    setCount(1);
   };
   const close = () => {
     setTarget(null);
@@ -918,17 +993,47 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
   };
 
   const add = async () => {
-    const r = await api.post<{ account: AccountInfo; wallet: TradingWallet }>('/api/account/trading-wallets', {
-      kind: 'solana',
-      source,
-      label: label.trim() || `Portfel ${list.length + 2}`,
-      ...(source === 'import' ? { privateKey: key } : {}),
-    });
-    saveSource(r.wallet.address, source === 'import' ? origin : 'soldesk');
+    let acc = account;
+    const created: TradingWallet[] = [];
+    for (let i = 0; i < count; i++) {
+      if (count > 1) setProgress(i + 1);
+      const labelFor = count === 1 ? label.trim() || `Portfel ${list.length + 2}` : `Portfel ${list.length + 2 + i}`;
+      const r = await api.post<{ account: AccountInfo; wallet: TradingWallet }>('/api/account/trading-wallets', {
+        kind: 'solana',
+        source,
+        label: labelFor,
+        ...(source === 'import' ? { privateKey: key } : {}),
+      });
+      acc = r.account;
+      created.push(r.wallet);
+      saveSource(r.wallet.address, source === 'import' ? origin : 'soldesk');
+    }
+    setProgress(null);
     setSources(loadSources());
-    onChange(r.account);
+    onChange(acc);
     closeAdd();
-    toast(`Dodano portfel ${shortAddr(r.wallet.address)} — zasil go SOL, zanim bot z niego kupi`, 'ok', 9000);
+    toast(
+      count === 1
+        ? `Dodano portfel ${shortAddr(created[0]!.address)} — zasil go SOL, zanim bot z niego kupi`
+        : `Dodano ${count} portfeli — zasil je SOL, zanim bot z nich kupi`,
+      'ok',
+      9000,
+    );
+  };
+
+  const bulkDelete = async () => {
+    const toDelete = list.filter((w) => selected.has(w.id));
+    for (const w of toDelete) {
+      // onChange od razu po każdym udanym usunięciu — błąd w środku serii nie gubi już wykonanych usunięć
+      onChange(await api.post<AccountInfo>(`/api/account/trading-wallets/${w.id}/delete`));
+      setSelected((s) => {
+        const n = new Set(s);
+        n.delete(w.id);
+        return n;
+      });
+    }
+    setBulkDeleting(false);
+    toast(`Usunięto ${toDelete.length} portfeli`, 'ok');
   };
 
   return (
@@ -936,9 +1041,16 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
       title={`Portfele handlowe (${list.length})`}
       flush
       actions={
-        <button className="btn btn-primary" disabled={liveActive} title={lockTitle ?? 'Dodaj portfel, z którego bot może równolegle otwierać pozycje'} onClick={() => setAdding(true)}>
-          + Dodaj portfel
-        </button>
+        <>
+          {selected.size > 0 && (
+            <button className="btn btn-red btn-sm" disabled={liveActive} title={lockTitle} onClick={() => setBulkDeleting(true)}>
+              Usuń zaznaczone ({selected.size})
+            </button>
+          )}
+          <button className="btn btn-primary" disabled={liveActive} title={lockTitle ?? 'Dodaj portfel, z którego bot może równolegle otwierać pozycje'} onClick={() => setAdding(true)}>
+            + Dodaj portfel
+          </button>
+        </>
       }
     >
       <div className="bots-note small muted" style={{ borderTop: 0, borderBottom: '1px solid var(--line)' }}>
@@ -950,6 +1062,9 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
           <table className="bots-table">
             <thead>
               <tr>
+                <th style={{ width: 28 }}>
+                  <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Zaznacz wszystkie" />
+                </th>
                 <th>Portfel</th>
                 <th>Źródło</th>
                 <th>Adres</th>
@@ -964,6 +1079,9 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
                 const src = sources[w.address.toLowerCase()];
                 return (
                   <tr key={w.id} className={w.enabled ? 'bot-active' : ''}>
+                    <td>
+                      <input type="checkbox" checked={selected.has(w.id)} disabled={liveActive} onChange={() => toggleOne(w.id)} aria-label={`Zaznacz ${w.label || `Portfel #${w.id}`}`} />
+                    </td>
                     <td>
                       <div className="bot-name">
                         <span className="bot-avatar">
@@ -1055,14 +1173,21 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
                 Anuluj
               </button>
               <ActionButton className="btn-primary" disabled={source === 'import' && (!key.trim() || !origin)} onClick={add}>
-                + Dodaj portfel
+                {count > 1 ? `+ Dodaj ${count} portfeli` : '+ Dodaj portfel'}
               </ActionButton>
             </>
           }
         >
           <label className="field">
             <span className="field-label">Nazwa (opcjonalnie)</span>
-            <input autoFocus placeholder={`np. Portfel ${list.length + 2}`} value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} />
+            <input
+              autoFocus
+              disabled={count > 1}
+              placeholder={count > 1 ? 'przy kilku naraz — nadane automatycznie' : `np. Portfel ${list.length + 2}`}
+              value={label}
+              maxLength={40}
+              onChange={(e) => setLabel(e.target.value)}
+            />
           </label>
           <div className="col" style={{ gap: 6 }}>
             <span className="field-label">Portfel</span>
@@ -1070,11 +1195,35 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
               <button className={source === 'generate' ? 'on' : ''} onClick={() => setSource('generate')}>
                 Utwórz nowy
               </button>
-              <button className={source === 'import' ? 'on' : ''} onClick={() => setSource('import')}>
+              <button
+                className={source === 'import' ? 'on' : ''}
+                onClick={() => {
+                  setSource('import');
+                  setCount(1);
+                }}
+              >
                 Mam własny klucz
               </button>
             </div>
           </div>
+          {source === 'generate' && (
+            <div className="col" style={{ gap: 6 }}>
+              <span className="field-label">Ile naraz</span>
+              <div className="seg">
+                {BATCH_SIZES.map((n) => (
+                  <button key={n} className={count === n ? 'on' : ''} onClick={() => setCount(n)}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+              {count > 1 && <span className="small faint">Utworzy {count} nowych portfeli pod rząd.</span>}
+              {progress !== null && (
+                <span className="small muted">
+                  Tworzę portfel {progress} z {count}…
+                </span>
+              )}
+            </div>
+          )}
           {source === 'generate' ? (
             <div className="small muted">Aplikacja utworzy nowy portfel Solana i zaszyfruje jego klucz. Przelej na niego SOL, zanim bot z niego kupi.</div>
           ) : (
@@ -1176,6 +1325,28 @@ function TradingWalletsTable({ account, onChange }: { account: AccountInfo; onCh
         >
           <div className="info-box small">
             Portfel zniknie z listy handlowej, a jego klucz trafi do archiwum (dalej zaszyfrowany) — znajdziesz go wśród botów w rezerwie. Portfela z otwartą pozycją nie da się usunąć.
+          </div>
+        </Modal>
+      )}
+
+      {bulkDeleting && (
+        <Modal
+          title={`Usuń ${selected.size} portfeli`}
+          onClose={() => setBulkDeleting(false)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setBulkDeleting(false)}>
+                Anuluj
+              </button>
+              <ActionButton className="btn-red" onClick={bulkDelete} success="Portfele usunięte">
+                Usuń z listy ({selected.size})
+              </ActionButton>
+            </>
+          }
+        >
+          <div className="info-box small">
+            Zaznaczone portfele znikną z listy handlowej, a ich klucze trafią do archiwum (dalej zaszyfrowane) — znajdziesz je wśród botów w rezerwie. Portfela z otwartą pozycją
+            nie da się usunąć.
           </div>
         </Modal>
       )}
