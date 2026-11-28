@@ -30,6 +30,8 @@ export function Positions() {
   const filtered = trades.filter((t) => side === 'all' || t.side === side).sort((a, b) => b.ts - a.ts);
   const visible = filtered.slice(0, shown);
   const remaining = filtered.length - visible.length;
+  const buyCount = trades.filter((t) => t.side === 'buy').length;
+  const sellCount = trades.filter((t) => t.side === 'sell').length;
 
   return (
     <div className="big-ui">
@@ -40,7 +42,14 @@ export function Positions() {
       </Panel>
 
       <Panel
-        title={`Historia transakcji (${filtered.length})`}
+        title={
+          <>
+            Historia transakcji ({filtered.length}){' '}
+            <span className="muted small">
+              — {buyCount} kupna / {sellCount} sprzedaży
+            </span>
+          </>
+        }
         flush
         actions={
           <>
