@@ -443,6 +443,8 @@ function BotLoginModal(props: { address: string; title: string; current: BotLogi
   );
 }
 
+const BATCH_SIZES = [1, 5, 10, 20] as const;
+
 function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDone: (a: AccountInfo) => void; onClose: () => void }) {
   const kind: WalletKind = 'solana';
   const [source, setSource] = useState<'generate' | 'import'>('generate');
@@ -451,10 +453,12 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
   const [origin, setOrigin] = useState<BotSourceId | null>(null);
   const [pfLogin, setPfLogin] = useState('');
   const [pfPassword, setPfPassword] = useState('');
-  const hasActive = buildRows(account).some((r) => r.kind === kind && r.active);
+  const [count, setCount] = useState<number>(1);
+  const [progress, setProgress] = useState<number | null>(null);
+  const hasActiveNow = () => buildRows(account).some((r) => r.kind === kind && r.active);
   const ready = source === 'generate' || (!!key.trim() && !!origin);
 
-  const create = async () => {
+  const createOne = async (hasActive: boolean): Promise<{ account: AccountInfo; address: string }> => {
     let created: { account: AccountInfo; address: string };
     if (source === 'generate' && !hasActive) {
       created = await api.post<{ account: AccountInfo; address: string }>('/api/account/generate-wallet', { kind });
@@ -465,21 +469,40 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
         ...(source === 'import' ? { privateKey: key } : {}),
       });
     }
-    let account = created.account;
-    if (pfLogin.trim()) {
+    let acc = created.account;
+    if (pfLogin.trim() && count === 1) {
       try {
-        account = await api.put<AccountInfo>(`/api/account/bot-logins/${created.address}`, { login: pfLogin.trim(), ...(pfPassword ? { password: pfPassword } : {}) });
+        acc = await api.put<AccountInfo>(`/api/account/bot-logins/${created.address}`, { login: pfLogin.trim(), ...(pfPassword ? { password: pfPassword } : {}) });
       } catch (e) {
         toast(`Bot dodany, ale nie zapisano logowania pump.fun: ${(e as Error).message}`, 'warn', 9000);
       }
     }
-    // bez podanej nazwy: kolejny numer (Bot 1, Bot 2…), zapamiętany na stałe dla tego portfela
-    saveName(created.address, name.trim() || `Bot ${Object.keys(loadNames()).length + 1}`);
-    saveSource(created.address, source === 'import' ? origin : 'soldesk');
-    onDone(account);
-    onClose();
-    toast(`Dodano bota: ${loadNames()[created.address.toLowerCase()] ?? shortAddr(created.address)}`, 'ok', 7000);
+    return { account: acc, address: created.address };
   };
+
+  const create = async () => {
+    let hasActive = hasActiveNow();
+    let acc = account;
+    const addresses: string[] = [];
+    for (let i = 0; i < count; i++) {
+      if (count > 1) setProgress(i + 1);
+      const created = await createOne(hasActive);
+      acc = created.account;
+      hasActive = true;
+      addresses.push(created.address);
+      // bez podanej nazwy (albo przy kilku naraz): kolejny numer (Bot 1, Bot 2…), zapamiętany na stałe dla tego portfela
+      const label = count === 1 ? name.trim() : '';
+      saveName(created.address, label || `Bot ${Object.keys(loadNames()).length + 1}`);
+      saveSource(created.address, source === 'import' ? origin : 'soldesk');
+    }
+    setProgress(null);
+    onDone(acc);
+    onClose();
+    const names = loadNames();
+    toast(count === 1 ? `Dodano bota: ${names[addresses[0]!.toLowerCase()] ?? shortAddr(addresses[0]!)}` : `Dodano ${count} botów`, 'ok', 7000);
+  };
+
+  const hasActive = hasActiveNow();
 
   return (
     <Modal
@@ -491,26 +514,53 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
             Anuluj
           </button>
           <ActionButton className="btn-primary" disabled={!ready} onClick={create}>
-            + Dodaj bota
+            {count > 1 ? `+ Dodaj ${count} botów` : '+ Dodaj bota'}
           </ActionButton>
         </>
       }
     >
       <label className="field">
         <span className="field-label">Nazwa (opcjonalnie)</span>
-        <input autoFocus placeholder="np. Bot główny" value={name} onChange={(e) => setName(e.target.value)} />
+        <input autoFocus disabled={count > 1} placeholder={count > 1 ? 'przy kilku naraz — nadane automatycznie' : 'np. Bot główny'} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <div className="col" style={{ gap: 6 }}>
         <span className="field-label">Portfel</span>
         <div className="seg">
-          <button className={source === 'generate' ? 'on' : ''} onClick={() => setSource('generate')}>
+          <button
+            className={source === 'generate' ? 'on' : ''}
+            onClick={() => setSource('generate')}
+          >
             Utwórz nowy
           </button>
-          <button className={source === 'import' ? 'on' : ''} onClick={() => setSource('import')}>
+          <button
+            className={source === 'import' ? 'on' : ''}
+            onClick={() => {
+              setSource('import');
+              setCount(1);
+            }}
+          >
             Mam własny klucz
           </button>
         </div>
       </div>
+      {source === 'generate' && (
+        <div className="col" style={{ gap: 6 }}>
+          <span className="field-label">Ile naraz</span>
+          <div className="seg">
+            {BATCH_SIZES.map((n) => (
+              <button key={n} className={count === n ? 'on' : ''} onClick={() => setCount(n)}>
+                {n}
+              </button>
+            ))}
+          </div>
+          {count > 1 && <span className="small faint">Utworzy {count} nowych portfeli pod rząd — aktywny zostanie ostatni, reszta trafi do rezerwy.</span>}
+          {progress !== null && (
+            <span className="small muted">
+              Tworzę bota {progress} z {count}…
+            </span>
+          )}
+        </div>
+      )}
       {source === 'generate' ? (
         <div className="small muted">Aplikacja utworzy nowy portfel Solana i od razu zaszyfruje jego klucz. Dostaniesz adres, na który przelewasz SOL dla tego bota.</div>
       ) : (
@@ -533,17 +583,28 @@ function NewBotModal({ account, onDone, onClose }: { account: AccountInfo; onDon
           </div>
         </>
       )}
-      <div className="col" style={{ gap: 6 }}>
-        <span className="field-label">Logowanie pump.fun (opcjonalnie)</span>
-        <div className="grid g2" style={{ gap: 10 }}>
-          <input placeholder="Login / e-mail" autoComplete="off" spellCheck={false} value={pfLogin} onChange={(e) => setPfLogin(e.target.value)} />
-          <input type="password" placeholder="Hasło" autoComplete="new-password" value={pfPassword} onChange={(e) => setPfPassword(e.target.value)} />
+      {count === 1 && (
+        <div className="col" style={{ gap: 6 }}>
+          <span className="field-label">Logowanie pump.fun (opcjonalnie)</span>
+          <div className="grid g2" style={{ gap: 10 }}>
+            <input placeholder="Login / e-mail" autoComplete="off" spellCheck={false} value={pfLogin} onChange={(e) => setPfLogin(e.target.value)} />
+            <input type="password" placeholder="Hasło" autoComplete="new-password" value={pfPassword} onChange={(e) => setPfPassword(e.target.value)} />
+          </div>
+          <span className="small faint">Zapisane przy tym bocie; hasło jest szyfrowane jak klucz portfela.</span>
         </div>
-        <span className="small faint">Zapisane przy tym bocie; hasło jest szyfrowane jak klucz portfela.</span>
-      </div>
+      )}
       {hasActive && (
         <div className="info-box small">
-          Nowy bot od razu stanie się <b>aktywny</b>. Obecny aktywny bot przejdzie do rezerwy — jego klucz zostaje, możesz do niego wrócić jednym kliknięciem.
+          {count > 1 ? (
+            <>
+              Aktywny zostanie <b>ostatni</b> z {count} nowych botów. Obecny aktywny bot i pozostałe nowe przejdą do rezerwy — ich klucze zostają, możesz do nich wrócić jednym
+              kliknięciem.
+            </>
+          ) : (
+            <>
+              Nowy bot od razu stanie się <b>aktywny</b>. Obecny aktywny bot przejdzie do rezerwy — jego klucz zostaje, możesz do niego wrócić jednym kliknięciem.
+            </>
+          )}
         </div>
       )}
     </Modal>
