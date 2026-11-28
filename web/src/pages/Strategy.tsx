@@ -60,6 +60,13 @@ const FLOW_GROUPS: FieldGroup[] = [
       { key: 'maxHoldSeconds', label: 'Maks. czas trzymania', type: 'number', unit: 's', step: 30, min: 0, help: '0 = bez limitu' },
     ],
   },
+  {
+    title: 'Przy bezczynności',
+    fields: [
+      { key: 'flowIdleEnabled', label: 'Reaguj po bezczynności', type: 'toggle', help: 'Gdy długo nie ma sygnału, bot sam zareaguje na ostatnią znaną transakcję na rynku' },
+      { key: 'flowIdleSeconds', label: 'Bezczynność dłuższa niż', type: 'number', unit: 's', step: 10, min: 5, help: 'Po tylu sekundach bez sygnału' },
+    ],
+  },
 ];
 
 /** Edycja jednej taktyki Playzone. Gdy taktyka jest aktywna, zapis od razu zmienia zachowanie bota. */

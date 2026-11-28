@@ -10,7 +10,7 @@ import type { MarketService } from '../market/marketService.ts';
 import type { StatsService } from '../services/statsService.ts';
 import type { OrderQueue } from './orderQueue.ts';
 import { StateMachine } from './stateMachine.ts';
-import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
+import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, lastTradeSignal, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
 
 export interface EngineDeps {
   bus: EventBus;
@@ -48,6 +48,8 @@ export class BotEngine {
   private flowConsumedTs = 0;
   /** tryb cichego rynku (Kontra) — pamiętany między ocenami dla histerezy */
   private flowQuiet = false;
+  /** Kontra: od kiedy trwa brak sygnału — po flowIdleSeconds bot sam zareaguje na ostatni ruch rynku */
+  private flowIdleSince: number | null = null;
   private flow: FlowSummary | null = null;
 
   constructor(deps: EngineDeps) {
@@ -116,6 +118,7 @@ export class BotEngine {
     this.lastBuyAt = this.d.repo.listTrades({ sessionId, limit: 50 }).find((t) => t.side === 'buy')?.ts ?? null;
     this.flowConsumedTs = 0;
     this.flowQuiet = false;
+    this.flowIdleSince = null;
     this.flow = null;
     this.settle('start sesji');
     this.schedule();
@@ -314,7 +317,18 @@ export class BotEngine {
     const fc = flowConfig(t, quiet);
     const levels = (costSol: number) => dynamicLevels({ analysis, trades, now, cfg: t, timeframeSec: cfg.analysis.timeframeSec, costSol, quiet });
     const levelsFor = (p: Position) => levels(p.costSol);
-    const flow = readFlow(trades, { now, consumedTs: this.flowConsumedTs, cfg: fc });
+    let flow = readFlow(trades, { now, consumedTs: this.flowConsumedTs, cfg: fc });
+
+    // bezczynność: długo bez sygnału → reaguj na ostatnią znaną transakcję na rynku, nawet poniżej normalnych progów
+    if (flow.signal) {
+      this.flowIdleSince = null;
+    } else {
+      if (this.flowIdleSince == null) this.flowIdleSince = now;
+      if (fc.flowIdleEnabled && tradesFresh && now - this.flowIdleSince >= fc.flowIdleSeconds * 1000) {
+        const forced = lastTradeSignal(trades, fc, now);
+        if (forced) flow = { ...flow, signal: forced.signal, trigger: 'idle', avgTriggerUsd: forced.usd };
+      }
+    }
 
     // poziomy „typowej” pozycji do pokazania w panelu: średnia otwartych albo środek przedziału kwot
     const refCost = open.length ? open.reduce((a, p) => a + p.costSol, 0) / open.length : (t.minTradeUsd + t.maxTradeUsd) / 2 / Math.max(1e-9, snapshot.solUsd);
@@ -358,6 +372,7 @@ export class BotEngine {
       const pick = pickFlowExit({ positions: open, priceSol: price, now, cfg: t, levelsFor });
       if (pick) {
         this.flowConsumedTs = flow.newestTs;
+        this.flowIdleSince = null;
         const n = flow.trigger === 'streak' && flow.streak ? flow.streak.count : flow.buys;
         queue.enqueue({ sessionId: sid, side: 'sell', positionId: pick.id, reason: `strategy:exit:counterflow:${n}_buys` });
         return this.setSignal(`${flowTriggerText(flow)} → sprzedaję pozycję #${pick.id}`);
@@ -380,6 +395,7 @@ export class BotEngine {
     if (!check.ok) return this.setSignal(`${flowTriggerText(flow)}, ale nie kupuję — ${check.reason}`);
     this.lastBuyAt = now;
     this.flowConsumedTs = flow.newestTs;
+    this.flowIdleSince = null;
     queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
     const where = check.walletId ? ` z portfela #${check.walletId}` : '';
     this.setSignal(`${flowTriggerText(flow)} → kupno ${decision.usd.toFixed(2)} USD${where}`);

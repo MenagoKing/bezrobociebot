@@ -37,6 +37,8 @@ export const tradingSchema = z
     flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
     flowQuietTriggerCount: z.number().int().min(1).max(100),
     flowQuietWindowSeconds: z.number().int().min(5).max(3600),
+    flowIdleEnabled: z.boolean(),
+    flowIdleSeconds: z.number().int().min(5).max(3600),
     maxOpenPositions: z.number().int().min(1).max(50),
     maxPositionsPerWallet: z.number().int().min(0).max(50),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
@@ -158,6 +160,8 @@ const tacticSetSchema = z
     flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
     flowQuietTriggerCount: z.number().int().min(1).max(100),
     flowQuietWindowSeconds: z.number().int().min(5).max(3600),
+    flowIdleEnabled: z.boolean(),
+    flowIdleSeconds: z.number().int().min(5).max(3600),
   })
   .refine((v) => v.maxHoldSeconds === 0 || v.maxHoldSeconds >= v.minHoldSeconds, {
     message: 'Maks. czas trzymania musi być ≥ minimalnego (lub 0)',
@@ -204,6 +208,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     flowQuietMinTradeUsd: 0.2,
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 120,
     maxOpenPositions: 1,
     maxPositionsPerWallet: 0,
     buyCooldownSeconds: 90,

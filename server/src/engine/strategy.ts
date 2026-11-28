@@ -88,8 +88,8 @@ export interface FlowRead {
   newestTs: number;
   /** ostatnie transakcje z rzędu po tej samej stronie (od najnowszej wstecz) */
   streak: FlowStreak | null;
-  /** co dało sygnał: seria z rzędu albo przewaga obrotu w oknie */
-  trigger: 'streak' | 'wave' | null;
+  /** co dało sygnał: seria z rzędu, przewaga obrotu w oknie, albo (przy długiej bezczynności) ostatnia transakcja na rynku */
+  trigger: 'streak' | 'wave' | 'idle' | null;
 }
 
 export interface FlowStreak {
@@ -150,8 +150,23 @@ export function tradesWord(n: number, side: 'buy' | 'sell'): string {
 /** Krótki opis tego, co dało sygnał, np. „3 sprzedaże z rzędu (4.20 USD)” albo „fala sprzedaży: 7 × razem 731.45 USD”. */
 export function flowTriggerText(flow: FlowRead): string {
   const sell = flow.signal === 'buy';
+  if (flow.trigger === 'idle') return `bezczynność — reaguję na ostatnią transakcję rynku (${flow.avgTriggerUsd.toFixed(2)} USD)`;
   if (flow.trigger === 'streak' && flow.streak) return `${tradesWord(flow.streak.count, flow.streak.side)} z rzędu (${flow.streak.usd.toFixed(2)} USD)`;
   return sell ? `fala sprzedaży: ${flow.sells} × razem ${flow.sellUsd.toFixed(2)} USD` : `fala kupna: ${flow.buys} × razem ${flow.buyUsd.toFixed(2)} USD`;
+}
+
+/**
+ * Bezczynność: ostatnia znana transakcja na rynku (od progu flowMinTradeUsd), niezależnie od okna i liczby z rzędu.
+ * Mapowanie jak w readFlow: rynek sprzedał → bot kupuje; rynek kupił → bot sprzedaje.
+ */
+export function lastTradeSignal(trades: readonly FlowTrade[], cfg: TradingConfig, now: number): { signal: 'buy' | 'sell'; usd: number } | null {
+  let latest: FlowTrade | null = null;
+  for (const t of trades) {
+    if (t.usd < cfg.flowMinTradeUsd || t.ts > now + 5000) continue;
+    if (!latest || t.ts > latest.ts) latest = t;
+  }
+  if (!latest) return null;
+  return { signal: latest.side === 'sell' ? 'buy' : 'sell', usd: latest.usd };
 }
 
 /** Czytelny opis, na co bot czeka (sygnał w panelu). */

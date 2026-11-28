@@ -24,6 +24,8 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     flowQuietMinTradeUsd: 0.2,
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 120,
   },
   maxprofit: {
     entryScenarios: ['AGGRESSIVE_GROWTH', 'MODERATE_GROWTH'],
@@ -47,6 +49,8 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     flowQuietMinTradeUsd: 0.2,
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 120,
   },
   // Kontra: kupuje, gdy rynek sprzedaje, sprzedaje, gdy rynek kupuje (liczy wszystkie transakcje); TP/SL wylicza bot na bieżąco (0 = dynamiczne)
   counterflow: {
@@ -71,5 +75,7 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     flowQuietMinTradeUsd: 0.2,
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 90,
   },
 };

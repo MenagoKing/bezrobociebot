@@ -8,7 +8,7 @@ import { DEFAULT_TACTICS } from '../../shared/tactics.ts';
 import { createApp, stopServices } from '../src/app.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
 import { sleep } from '../src/core/util.ts';
-import { dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, pickFlowExit, readFlow, tradesWord } from '../src/engine/strategy.ts';
+import { dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/strategy.ts';
 import { cacheRefreshMs, pairLiquidityUsd } from '../src/market/liveProvider.ts';
 
 // Taktyka Kontra: reakcja na transakcje na rynku (wszystkie, także z własnych portfeli), losowa kwota, dynamiczne TP/SL.
@@ -231,6 +231,39 @@ test('silnik: liczy też transakcje z własnych portfeli, po 3 sprzedażach z rz
   await ctx.coordinator.stop({ liquidate: true });
 });
 
+test('silnik: po dłuższej bezczynności reaguje na ostatnią transakcję na rynku', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowQuietEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    flowIdleEnabled: true,
+    flowIdleSeconds: 5,
+  });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+
+  const t = Date.now();
+  // jedna sprzedaż — za mało na normalny sygnał (próg: 3 z rzędu), ale to jedyny ruch na rynku
+  ctx.market.trades.push({ id: 'idle-1', ts: t - 1000, side: 'sell', usd: 60, priceUsd: 0.0001, wallet: 'z1', own: false });
+  ctx.engine.evaluate();
+  assert.equal(ctx.queue.activeOrders(session.id).length, 0, 'jedna sprzedaż sama z siebie nie daje sygnału');
+
+  await sleep(5200);
+  ctx.engine.evaluate(); // bezczynność dłuższa niż flowIdleSeconds → bot reaguje na ostatnią (jedyną) transakcję
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 1);
+  assert.match(ctx.engine.snapshot().lastSignal ?? '', /bezczynność.*kupno/);
+
+  await ctx.coordinator.stop({ liquidate: true });
+});
+
 test('odmiana liczby transakcji w opisach sygnału', () => {
   assert.deepEqual(
     [1, 3, 5, 12, 22, 25].map((n) => tradesWord(n, 'sell')),
@@ -282,6 +315,18 @@ test('zlecenia samego bota liczą się do sygnału i do ruchu na rynku', () => {
   assert.equal(flowActivity([trade('buy', 5, 10, { bot: true })], now, cfg), 1);
   // ta sama transakcja z Twojego portfela, ale nie od bota — też się liczy
   assert.equal(readFlow([trade('buy', 0.25, 30, { own: true }), trade('buy', 0.27, 10, { own: true })], { now, consumedTs: 0, cfg: qc }).signal, 'sell');
+});
+
+test('bezczynność: lastTradeSignal mapuje ostatnią transakcję na sygnał bota', () => {
+  assert.equal(lastTradeSignal([], cfg, now), null);
+  // rynek ostatnio sprzedawał → bot ma kupić
+  const sellThenOlderBuy = [trade('buy', 5, 50), trade('sell', 2, 5)];
+  assert.deepEqual(lastTradeSignal(sellThenOlderBuy, cfg, now), { signal: 'buy', usd: 2 });
+  // rynek ostatnio kupował → bot ma sprzedać
+  const buyThenOlderSell = [trade('sell', 5, 50), trade('buy', 3, 5)];
+  assert.deepEqual(lastTradeSignal(buyThenOlderSell, cfg, now), { signal: 'sell', usd: 3 });
+  // transakcje poniżej progu kwoty są pomijane
+  assert.equal(lastTradeSignal([trade('sell', 0.01, 5)], cfg, now), null);
 });
 
 test('tryb cichy tylko luzuje progi — łagodniejsze zwykłe ustawienia zostają', () => {

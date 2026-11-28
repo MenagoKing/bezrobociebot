@@ -185,6 +185,10 @@ export interface TradingConfig {
   flowQuietTriggerCount: number;
   /** cichy rynek: okno obserwacji (s) — w nim też sprawdzany jest ruch na rynku */
   flowQuietWindowSeconds: number;
+  /** kontra: po tylu sekundach bez sygnału bot sam zareaguje na ostatnią znaną transakcję na rynku */
+  flowIdleEnabled: boolean;
+  /** kontra: próg bezczynności (s) */
+  flowIdleSeconds: number;
   maxOpenPositions: number;
   /** Ile pozycji naraz może mieć jeden portfel (0 = bez limitu; 1 = każda pozycja na osobnym portfelu). */
   maxPositionsPerWallet: number;
@@ -271,6 +275,8 @@ export type TacticSet = Pick<
   | 'flowQuietMinTradeUsd'
   | 'flowQuietTriggerCount'
   | 'flowQuietWindowSeconds'
+  | 'flowIdleEnabled'
+  | 'flowIdleSeconds'
 >;
 export const TACTIC_IDS = ['volume', 'maxprofit', 'counterflow'] as const;
 export type EntryMode = 'scenario' | 'counterflow';
@@ -299,8 +305,8 @@ export interface FlowSummary {
   sellUsd: number;
   buyUsd: number;
   signal: 'buy' | 'sell' | null;
-  /** co dało sygnał: seria transakcji z rzędu albo przewaga obrotu w oknie (starszy serwer: brak) */
-  trigger?: 'streak' | 'wave' | null;
+  /** co dało sygnał: seria transakcji z rzędu, przewaga obrotu w oknie, albo bezczynność (starszy serwer: brak) */
+  trigger?: 'streak' | 'wave' | 'idle' | null;
   /** ostatnie transakcje z rzędu po jednej stronie */
   streak?: { side: 'buy' | 'sell'; count: number; usd: number } | null;
   /** tryb cichego rynku aktywny (niższe progi, ciaśniejszy TP) */
