@@ -32,6 +32,7 @@ export const tradingSchema = z
     flowWindowSeconds: z.number().int().min(5).max(3600),
     flowTriggerCount: z.number().int().min(1).max(100),
     flowDominance: z.number().min(1).max(100),
+    flowDominanceMax: z.number().min(1).max(100),
     flowQuietEnabled: z.boolean(),
     flowQuietBelowTrades: z.number().int().min(1).max(1000),
     flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
@@ -42,6 +43,7 @@ export const tradingSchema = z
     maxOpenPositions: z.number().int().min(1).max(50),
     maxPositionsPerWallet: z.number().int().min(0).max(50),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
+    buyCooldownMaxSeconds: z.number().int().min(0).max(86_400),
     minLiquidityUsd: z.number().min(0),
     evaluationIntervalSeconds: z.number().min(1).max(300),
     slippageBps: z.number().int().min(1).max(5000),
@@ -59,6 +61,14 @@ export const tradingSchema = z
   .refine((v) => v.maxHoldSeconds === 0 || v.maxHoldSeconds >= v.minHoldSeconds, {
     message: 'Maks. czas trzymania musi być ≥ minimalnego (lub 0)',
     path: ['maxHoldSeconds'],
+  })
+  .refine((v) => v.buyCooldownMaxSeconds >= v.buyCooldownSeconds, {
+    message: 'Maks. odstęp między zakupami musi być ≥ minimalnego',
+    path: ['buyCooldownMaxSeconds'],
+  })
+  .refine((v) => v.flowDominanceMax >= v.flowDominance, {
+    message: 'Maks. przewaga strony musi być ≥ minimalnej',
+    path: ['flowDominanceMax'],
   });
 
 export const riskSchema = z.object({
@@ -150,11 +160,13 @@ const tacticSetSchema = z
       .min(0)
       .max(7 * 86_400),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
+    buyCooldownMaxSeconds: z.number().int().min(0).max(86_400),
     entryMode: z.enum(['scenario', 'counterflow']),
     flowMinTradeUsd: z.number().min(0).max(1_000_000),
     flowWindowSeconds: z.number().int().min(5).max(3600),
     flowTriggerCount: z.number().int().min(1).max(100),
     flowDominance: z.number().min(1).max(100),
+    flowDominanceMax: z.number().min(1).max(100),
     flowQuietEnabled: z.boolean(),
     flowQuietBelowTrades: z.number().int().min(1).max(1000),
     flowQuietMinTradeUsd: z.number().min(0).max(1_000_000),
@@ -166,6 +178,14 @@ const tacticSetSchema = z
   .refine((v) => v.maxHoldSeconds === 0 || v.maxHoldSeconds >= v.minHoldSeconds, {
     message: 'Maks. czas trzymania musi być ≥ minimalnego (lub 0)',
     path: ['maxHoldSeconds'],
+  })
+  .refine((v) => v.buyCooldownMaxSeconds >= v.buyCooldownSeconds, {
+    message: 'Maks. odstęp między zakupami musi być ≥ minimalnego',
+    path: ['buyCooldownMaxSeconds'],
+  })
+  .refine((v) => v.flowDominanceMax >= v.flowDominance, {
+    message: 'Maks. przewaga strony musi być ≥ minimalnej',
+    path: ['flowDominanceMax'],
   });
 
 /** Taktyki Playzone — edytowalne w zakładce „Strategia”. */
@@ -203,6 +223,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     flowWindowSeconds: 60,
     flowTriggerCount: 3,
     flowDominance: 1.5,
+    flowDominanceMax: 1.5,
     flowQuietEnabled: true,
     flowQuietBelowTrades: 5,
     flowQuietMinTradeUsd: 0.2,
@@ -213,6 +234,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxOpenPositions: 1,
     maxPositionsPerWallet: 0,
     buyCooldownSeconds: 90,
+    buyCooldownMaxSeconds: 90,
     minLiquidityUsd: 3000,
     evaluationIntervalSeconds: 3,
     slippageBps: 300,

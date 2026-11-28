@@ -175,6 +175,8 @@ export interface TradingConfig {
   flowTriggerCount: number;
   /** kontra: ile razy obrót jednej strony musi przewyższać drugą (np. 1.5) */
   flowDominance: number;
+  /** kontra: górna granica losowania przewagi strony; ≤ flowDominance = przewaga stała (bez losowania) */
+  flowDominanceMax: number;
   /** kontra, tryb cichego rynku: przy małym ruchu bot sam obniża progi (kwota, liczba z rzędu, dłuższe okno) i bierze mniejszy zysk */
   flowQuietEnabled: boolean;
   /** cichy rynek, gdy w oknie trybu cichego jest mniej transakcji od zwykłego progu kwoty niż tyle */
@@ -193,6 +195,8 @@ export interface TradingConfig {
   /** Ile pozycji naraz może mieć jeden portfel (0 = bez limitu; 1 = każda pozycja na osobnym portfelu). */
   maxPositionsPerWallet: number;
   buyCooldownSeconds: number;
+  /** górna granica losowania odstępu między zakupami; ≤ buyCooldownSeconds = odstęp stały (bez losowania) */
+  buyCooldownMaxSeconds: number;
   minLiquidityUsd: number;
   evaluationIntervalSeconds: number;
   slippageBps: number;
@@ -265,11 +269,13 @@ export type TacticSet = Pick<
   | 'minHoldSeconds'
   | 'maxHoldSeconds'
   | 'buyCooldownSeconds'
+  | 'buyCooldownMaxSeconds'
   | 'entryMode'
   | 'flowMinTradeUsd'
   | 'flowWindowSeconds'
   | 'flowTriggerCount'
   | 'flowDominance'
+  | 'flowDominanceMax'
   | 'flowQuietEnabled'
   | 'flowQuietBelowTrades'
   | 'flowQuietMinTradeUsd'

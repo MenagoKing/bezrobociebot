@@ -18,7 +18,8 @@ const TRADING_GROUPS: FieldGroup[] = [
     fields: [
       { key: 'minHoldSeconds', label: 'Min. czas utrzymywania pozycji', type: 'number', unit: 's', step: 1 },
       { key: 'maxHoldSeconds', label: 'Maks. czas utrzymywania', type: 'number', unit: 's', step: 1, help: '0 = bez limitu' },
-      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami', type: 'number', unit: 's', step: 1 },
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 1 },
+      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 1, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
       { key: 'evaluationIntervalSeconds', label: 'Częstotliwość decyzji', type: 'number', unit: 's', step: 1 },
     ],
   },

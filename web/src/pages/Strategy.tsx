@@ -15,7 +15,8 @@ const GROUPS: FieldGroup[] = [
       { key: 'minConfidence', label: 'Min. pewność analizy', type: 'number', step: 0.05, min: 0, max: 1, help: '0–1, np. 0.5 = 50%' },
       { key: 'minVolumeRatio', label: 'Min. wzrost wolumenu', type: 'number', unit: '×', step: 0.1, min: 0, help: '0 = wyłączone; 1.5 = wolumen o 50% wyższy niż wcześniej' },
       { key: 'minBuySellRatio', label: 'Min. przewaga kupujących (5 min)', type: 'number', unit: '×', step: 0.1, min: 0, help: '0 = wyłączone; 1.3 = o 30% więcej kupna niż sprzedaży' },
-      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 5, min: 0, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
     ],
   },
   {
@@ -39,7 +40,8 @@ const FLOW_GROUPS: FieldGroup[] = [
       { key: 'flowMinTradeUsd', label: 'Licz transakcje od', type: 'number', unit: 'USD', step: 0.5, min: 0, help: 'Mniejsze transakcje są pomijane (liczone są wszystkie, także z Twoich portfeli)' },
       { key: 'flowWindowSeconds', label: 'Okno obserwacji', type: 'number', unit: 's', step: 10, min: 5, help: 'Brane są transakcje z ostatnich N sekund' },
       { key: 'flowTriggerCount', label: 'Reakcja po', type: 'number', unit: 'transakcjach', step: 1, min: 1, help: 'Np. 3 = trzy sprzedaże z rzędu → kupno, trzy kupna z rzędu → sprzedaż' },
-      { key: 'flowDominance', label: 'Przewaga strony', type: 'number', unit: '×', step: 0.1, min: 1, help: 'Druga reguła: w oknie obrót jednej strony tyle razy większy niż drugiej (też daje sygnał)' },
+      { key: 'flowDominance', label: 'Przewaga strony (min.)', type: 'number', unit: '×', step: 0.1, min: 1, help: 'Druga reguła: w oknie obrót jednej strony tyle razy większy niż drugiej (też daje sygnał)' },
+      { key: 'flowDominanceMax', label: 'Przewaga strony (maks.)', type: 'number', unit: '×', step: 0.1, min: 1, help: '≤ minimum = przewaga stała; wyżej = bot losuje próg z tego zakresu przy każdej ocenie' },
     ],
   },
   {
@@ -55,7 +57,8 @@ const FLOW_GROUPS: FieldGroup[] = [
   {
     title: 'Pozycje',
     fields: [
-      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 5, min: 0 },
+      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 5, min: 0, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
       { key: 'minHoldSeconds', label: 'Min. czas trzymania', type: 'number', unit: 's', step: 5, min: 0 },
       { key: 'maxHoldSeconds', label: 'Maks. czas trzymania', type: 'number', unit: 's', step: 30, min: 0, help: '0 = bez limitu' },
     ],

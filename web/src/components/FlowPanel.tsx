@@ -103,7 +103,7 @@ export function FlowPanel() {
           ) : (
             <b>—</b>
           )}{' '}
-          · bot reaguje od {need} z rzędu albo przy przewadze ×{trading.flowDominance} w oknie
+          · bot reaguje od {need} z rzędu albo przy przewadze ×{trading.flowDominanceMax > trading.flowDominance ? `${trading.flowDominance}–${trading.flowDominanceMax}` : trading.flowDominance} w oknie
         </div>
       )}
       {signal && (

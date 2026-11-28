@@ -157,7 +157,8 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
       </div>
       {tactic?.set.entryMode === 'counterflow' && (
         <div className="pz-hint small muted">
-          Kupuje, gdy {tactic.set.flowTriggerCount} osoby z rzędu sprzedadzą po ≥{tactic.set.flowMinTradeUsd} USD (albo sprzedaż przeważy ×{tactic.set.flowDominance} w {tactic.set.flowWindowSeconds} s) — losową kwotę od{' '}
+          Kupuje, gdy {tactic.set.flowTriggerCount} osoby z rzędu sprzedadzą po ≥{tactic.set.flowMinTradeUsd} USD (albo sprzedaż przeważy ×
+          {tactic.set.flowDominanceMax > tactic.set.flowDominance ? `${tactic.set.flowDominance}–${tactic.set.flowDominanceMax}` : tactic.set.flowDominance} w {tactic.set.flowWindowSeconds} s) — losową kwotę od{' '}
           {trading.minTradeUsd} USD do mniejszej z: {trading.maxTradeUsd} USD i średniej sprzedaży. Sprzedaje najbardziej zyskowną pozycję, gdy tak samo inni kupują. Liczy wszystkie transakcje, także z Twoich portfeli
           (bez zleceń samego bota).{' '}
           {tactic.set.flowQuietEnabled &&
@@ -169,7 +170,8 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
         <div className="pz-hint small muted">
           Kupuje przy: {scen(tactic.set.entryScenarios)}
           {tactic.set.minVolumeRatio > 0 && `, gdy wolumen urośnie co najmniej ×${tactic.set.minVolumeRatio}`}
-          {tactic.set.minBuySellRatio > 0 && ` i kupujących będzie ×${tactic.set.minBuySellRatio} więcej niż sprzedających`}. Sprzedaje też przy: {scen(tactic.set.exitOnScenarios)}.
+          {tactic.set.minBuySellRatio > 0 && ` i kupujących będzie ×${tactic.set.minBuySellRatio} więcej niż sprzedających`}. Sprzedaje też przy: {scen(tactic.set.exitOnScenarios)}. Odstęp między zakupami:{' '}
+          {tactic.set.buyCooldownMaxSeconds > tactic.set.buyCooldownSeconds ? `${tactic.set.buyCooldownSeconds}–${tactic.set.buyCooldownMaxSeconds}` : tactic.set.buyCooldownSeconds} s.
         </div>
       )}
       {!active && !tactic && <div className="pz-hint small faint">Obecnie bot używa własnych ustawień z zakładki Ustawienia → Strategia.</div>}

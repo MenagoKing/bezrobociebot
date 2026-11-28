@@ -43,6 +43,20 @@ export function evaluateEntry(ctx: {
   return { action: 'buy', usd: Math.min(cfg.maxTradeUsd, Math.max(cfg.minTradeUsd, usd)), reason: `strategy:entry:${analysis.scenario}` };
 }
 
+/** Losowy odstęp między zakupami z zakresu [buyCooldownSeconds, buyCooldownMaxSeconds]; gdy maks. ≤ min, odstęp jest stały. */
+export function pickCooldownSeconds(cfg: TradingConfig, rng: () => number = Math.random): number {
+  const { buyCooldownSeconds: min, buyCooldownMaxSeconds: max } = cfg;
+  if (max <= min) return min;
+  return Math.round(min + rng() * (max - min));
+}
+
+/** Kontra: losowa przewaga strony z zakresu [flowDominance, flowDominanceMax]; gdy maks. ≤ min, przewaga jest stała. */
+export function pickFlowDominance(cfg: TradingConfig, rng: () => number = Math.random): number {
+  const { flowDominance: min, flowDominanceMax: max } = cfg;
+  if (max <= min) return min;
+  return round(min + rng() * (max - min), 2);
+}
+
 /** Wynik pozycji względem kosztu (z opłatami) przy danej cenie rynkowej. */
 export function positionPnlPct(position: Position, priceSol: number): number {
   if (position.costSol <= 0) return 0;

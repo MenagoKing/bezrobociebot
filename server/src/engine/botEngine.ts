@@ -10,7 +10,7 @@ import type { MarketService } from '../market/marketService.ts';
 import type { StatsService } from '../services/statsService.ts';
 import type { OrderQueue } from './orderQueue.ts';
 import { StateMachine } from './stateMachine.ts';
-import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, lastTradeSignal, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
+import { dynamicLevels, evaluateEntry, evaluateExit, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, flowTriggerText, isQuietMarket, lastTradeSignal, pickCooldownSeconds, pickFlowDominance, pickFlowExit, positionPnlPct, readFlow } from './strategy.ts';
 
 export interface EngineDeps {
   bus: EventBus;
@@ -39,6 +39,8 @@ export class BotEngine {
   private timer: NodeJS.Timeout | null = null;
   private errorUntil = 0;
   private lastBuyAt: number | null = null;
+  /** losowany odstęp między zakupami (gdy taktyka ma ustawiony zakres); przelosowywany po każdym zakupie */
+  private activeCooldownSeconds = 0;
   private lastAction: string | null = null;
   private lastError: string | null = null;
   private lastSignal: string | null = null;
@@ -116,6 +118,7 @@ export class BotEngine {
     this.lastError = null;
     this.watchingSince = Date.now();
     this.lastBuyAt = this.d.repo.listTrades({ sessionId, limit: 50 }).find((t) => t.side === 'buy')?.ts ?? null;
+    this.activeCooldownSeconds = pickCooldownSeconds(this.d.settings.get().trading);
     this.flowConsumedTs = 0;
     this.flowQuiet = false;
     this.flowIdleSince = null;
@@ -176,6 +179,11 @@ export class BotEngine {
     if (this.paused) return this.go('PAUSED', reason);
     const open = this.d.repo.listOpenPositions(sid).length;
     this.go(open > 0 ? 'HOLDING' : 'WATCHING', reason);
+  }
+
+  /** Podmienia odstęp między zakupami w konfiguracji na aktualnie wylosowaną wartość (patrz `activeCooldownSeconds`). */
+  private cooldownCfg<T extends { buyCooldownSeconds: number }>(cfg: T): T {
+    return { ...cfg, buyCooldownSeconds: this.activeCooldownSeconds };
   }
 
   private onOrder(order: Order): void {
@@ -278,7 +286,7 @@ export class BotEngine {
     }
     if (exits) return this.setSignal(`wyjście z ${exits} poz.`);
 
-    const decision = evaluateEntry({ analysis, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: cfg.trading });
+    const decision = evaluateEntry({ analysis, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(cfg.trading) });
     if (decision.action === 'skip') return this.setSignal(decision.reason);
 
     const check = risk.checkBuyOnWallets({
@@ -293,6 +301,7 @@ export class BotEngine {
     if (!check.ok) return this.setSignal(`ryzyko: ${check.reason}`);
 
     this.lastBuyAt = now;
+    this.activeCooldownSeconds = pickCooldownSeconds(cfg.trading);
     queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
     const where = check.walletId ? ` z portfela #${check.walletId}` : '';
     this.setSignal(`sygnał kupna ${decision.usd.toFixed(2)} USD${where} (${analysis?.scenario})`);
@@ -314,7 +323,7 @@ export class BotEngine {
     const activity = flowActivity(trades, now, t);
     if (tradesFresh) this.flowQuiet = isQuietMarket(activity, t, this.flowQuiet);
     const quiet = this.flowQuiet;
-    const fc = flowConfig(t, quiet);
+    const fc = flowConfig({ ...t, flowDominance: pickFlowDominance(t) }, quiet);
     const levels = (costSol: number) => dynamicLevels({ analysis, trades, now, cfg: t, timeframeSec: cfg.analysis.timeframeSec, costSol, quiet });
     const levelsFor = (p: Position) => levels(p.costSol);
     let flow = readFlow(trades, { now, consumedTs: this.flowConsumedTs, cfg: fc });
@@ -389,7 +398,7 @@ export class BotEngine {
     }
 
     // 3. rynek sprzedaje → kup losową kwotę
-    const decision = evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: fc });
+    const decision = evaluateFlowEntry({ flow, snapshot, openPositions: open, lastBuyAt: this.lastBuyAt, now, cfg: this.cooldownCfg(fc) });
     if (decision.action === 'skip') return this.setSignal(flow.signal === 'buy' ? `${flowTriggerText(flow)}, ale nie kupuję — ${decision.reason}` : decision.reason);
     const check = risk.checkBuyOnWallets({
       session,
@@ -402,6 +411,7 @@ export class BotEngine {
     });
     if (!check.ok) return this.setSignal(`${flowTriggerText(flow)}, ale nie kupuję — ${check.reason}`);
     this.lastBuyAt = now;
+    this.activeCooldownSeconds = pickCooldownSeconds(t);
     this.flowConsumedTs = flow.newestTs;
     this.flowIdleSince = null;
     queue.enqueue({ sessionId: sid, side: 'buy', walletId: check.walletId, valueSol: check.valueSol, reason: decision.reason });
