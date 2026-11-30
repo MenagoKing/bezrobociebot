@@ -8,8 +8,16 @@ import { z } from 'zod';
 import { formatZodError } from '../config/schema.ts';
 import { UserError } from '../core/util.ts';
 
-puppeteer.use(StealthPlugin());
+// ---------------------------------------------------------------------------
+//  Obejście typów: `puppeteer-extra` nie eksportuje typów metod `use` i `launch`.
+//  Rzutujemy cały moduł na `any` tylko w miejscu rejestracji pluginu i launch.
+// ---------------------------------------------------------------------------
+const puppeteerAny = puppeteer as any;
+puppeteerAny.use(StealthPlugin());
 
+// ---------------------------------------------------------------------------
+//  Typy i stałe
+// ---------------------------------------------------------------------------
 export type CalloutOpenStatus = 'ready' | 'login_required' | 'partial';
 export type PumpLoginState = 'logged_in' | 'logged_out' | 'terms' | 'verification' | 'unknown' | 'closed';
 
@@ -42,7 +50,10 @@ const PUBLISH_LABELS = ['Post', 'Publish', 'Submit', 'Opublikuj', 'Zatwierdź', 
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function firstVisible(page: Page, selector: string): Promise<ElementHandle<Element> | null> {
+// ---------------------------------------------------------------------------
+//  Helpery z `ElementHandle` (bez `Element`, który nie istnieje w tsconfig serwera)
+// ---------------------------------------------------------------------------
+async function firstVisible(page: Page, selector: string): Promise<ElementHandle | null> {
   const elements = await page.$$(selector);
   for (const el of elements) {
     try {
@@ -52,7 +63,7 @@ async function firstVisible(page: Page, selector: string): Promise<ElementHandle
   return null;
 }
 
-async function waitVisible(page: Page, selector: string, ms: number): Promise<ElementHandle<Element> | null> {
+async function waitVisible(page: Page, selector: string, ms: number): Promise<ElementHandle | null> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     const el = await firstVisible(page, selector);
@@ -76,18 +87,15 @@ async function clickButtonWithText(page: Page, labels: string[]): Promise<boolea
   return false;
 }
 
-/**
- * Automatycznie akceptuje ciasteczka, jeśli modal jest widoczny.
- */
 async function acceptCookiesIfPresent(page: Page): Promise<void> {
   const btn = await waitVisible(page, 'button', 3000);
   if (!btn) return;
   await clickButtonWithText(page, COOKIE_ACCEPT_LABELS);
 }
 
-/**
- * Pojedyncza przeglądarka dla jednego konta (profil w podfolderze profileDir).
- */
+// ---------------------------------------------------------------------------
+//  Klasa pojedynczej przeglądarki
+// ---------------------------------------------------------------------------
 export class PumpCalloutBrowser {
   private browser: Browser | null = null;
   private page: Page | null = null;
@@ -116,7 +124,8 @@ export class PumpCalloutBrowser {
 
     let browser: Browser;
     try {
-      browser = await puppeteer.launch({
+      // launch przez `any`, bo typy puppeteer-extra nie zawierają launch
+      browser = await puppeteerAny.launch({
         headless: false,
         userDataDir: this.profileDir,
         args: [
@@ -244,8 +253,9 @@ export class PumpCalloutBrowser {
   }
 }
 
-// ---------- MANAGER WIELU PRZEGLĄDAREK ----------
-
+// ---------------------------------------------------------------------------
+//  Manager wielu przeglądarek
+// ---------------------------------------------------------------------------
 export class PumpCalloutManager {
   private browsers = new Map<string, PumpCalloutBrowser>();
   private dataDir: string;
@@ -255,7 +265,6 @@ export class PumpCalloutManager {
   }
 
   private getProfileDir(address: string): string {
-    // każdy bot ma osobny folder na podstawie adresu
     return path.join(this.dataDir, 'pumpfun-chrome', address);
   }
 
@@ -293,7 +302,7 @@ export class PumpCalloutManager {
   }
 
   async closeAll(): Promise<void> {
-    for (const [addr, browser] of this.browsers) {
+    for (const [, browser] of this.browsers) {
       try {
         await browser.close();
       } catch {}
@@ -302,8 +311,9 @@ export class PumpCalloutManager {
   }
 }
 
-// ---------- API ----------
-
+// ---------------------------------------------------------------------------
+//  Endpointy API
+// ---------------------------------------------------------------------------
 const openPumpBody = z.object({
   text: z.string().trim().min(1, 'Tekst calloutu jest pusty').max(2200),
   tokenAddress: z.string().trim().max(100).nullable().default(null),
@@ -312,7 +322,6 @@ const openPumpBody = z.object({
 });
 
 export function registerCalloutRoutes(app: FastifyInstance, manager: PumpCalloutManager): void {
-  // GET – lista stanów dla wszystkich botów (adresy przekazujemy jako query param, np. ?addrs=addr1,addr2)
   app.get('/api/callout/bots-login', async (req) => {
     const addrsParam = (req.query as any)?.addrs as string | undefined;
     if (!addrsParam) return [];
@@ -321,14 +330,12 @@ export function registerCalloutRoutes(app: FastifyInstance, manager: PumpCallout
     return manager.getAllStatuses(addresses);
   });
 
-  // POST – otwórz/sprawdź logowanie dla jednego bota (używane przyciskiem „Zaloguj”)
   app.post('/api/callout/bot-login', async (req) => {
     const { address } = req.body as { address?: string };
     if (!address || typeof address !== 'string') throw new UserError('Podaj adres bota.');
     return manager.checkLogin(address);
   });
 
-  // POST – wstaw callout z wybranego konta
   app.post('/api/callout/open-pump', async (req) => {
     const parsed = openPumpBody.safeParse(req.body ?? {});
     if (!parsed.success) throw new UserError(formatZodError(parsed.error));

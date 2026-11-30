@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { AccountInfo, TokenInfo } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { addressUrl, chainName } from '../chains.ts';
@@ -90,32 +90,11 @@ type LoginTone = 'green' | 'red' | 'amber' | 'gray';
 const LOGIN_LABEL: Record<PumpLoginState, [string, LoginTone]> = {
   logged_in: ['Zalogowany', 'green'],
   logged_out: ['Niezalogowany', 'red'],
-  signing_in: ['Trwa logowanie w oknie', 'amber'],
   terms: ['Zaakceptuj regulamin w oknie', 'amber'],
   verification: ['Weryfikacja Cloudflare w oknie', 'amber'],
   unknown: ['Nieznany stan', 'amber'],
   closed: ['Okno zamknięte', 'gray'],
 };
-
-const loginIcon = (d: string) => (
-  <svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={d} />
-  </svg>
-);
-const LOGIN_ICON: Record<LoginTone, ReturnType<typeof loginIcon>> = {
-  green: loginIcon('M5 12.5l4.5 4.5L19 7.5'),
-  red: loginIcon('M6 6l12 12M18 6L6 18'),
-  amber: loginIcon('M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z'),
-  gray: loginIcon('M4 6h16v12H4zM4 10h16'),
-};
-
-function ago(ts: number | null, now: number): string {
-  if (ts === null) return '—';
-  const s = Math.max(0, Math.round((now - ts) / 1000));
-  if (s < 5) return 'przed chwilą';
-  if (s < 60) return `${s} s temu`;
-  return `${Math.floor(s / 60)} min temu`;
-}
 
 export function Callout() {
   const sessionToken = useStore((s) => s.token);
@@ -161,11 +140,10 @@ export function Callout() {
   const finalText = draft.trim();
 
   // ----- STANY DLA WIELU BOTÓW -----
-  // botsLogin: { address, status, lastChecked }
   const [botsLogin, setBotsLogin] = useState<{ address: string; status: PumpLoginStatus; lastChecked: number | null }[]>([]);
-  const [selectedBot, setSelectedBot] = useState<string | null>(null); // adres wybranego bota do publikacji
+  const [selectedBot, setSelectedBot] = useState<string | null>(null);
 
-  // pobranie listy portfeli (do wyciągnięcia adresów botów)
+  // pobranie listy portfeli
   const wallet = useStore((s) => s.wallet);
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
@@ -178,11 +156,10 @@ export function Callout() {
 
   const botAddresses = useMemo(() => {
     if (!account) return [];
-    const rows = buildRows(account).filter((r) => r.kind === 'solana' && (r.active || r.role === 'reserve')); // aktywne i rezerwowe boty
+    const rows = buildRows(account).filter((r) => r.kind === 'solana');
     return rows.map((r) => r.address);
   }, [account]);
 
-  // inicjalne pobranie stanów dla wszystkich botów
   useEffect(() => {
     if (botAddresses.length === 0) return;
     api
@@ -194,7 +171,6 @@ export function Callout() {
       .catch(() => {});
   }, [botAddresses.join(',')]);
 
-  // cykliczne odświeżanie (co 4s dla nie-zalogowanych, co 60s dla zalogowanych)
   useEffect(() => {
     if (botAddresses.length === 0) return;
     let inFlight = false;
@@ -220,11 +196,10 @@ export function Callout() {
         })
         .catch(() => {})
         .finally(() => { inFlight = false; });
-    }, 4000); // częste odświeżanie dla wszystkich
+    }, 4000);
     return () => clearInterval(interval);
   }, [botAddresses.join(',')]);
 
-  // funkcja logowania konkretnego bota (otwiera okno i sprawdza)
   const loginBot = async (address: string) => {
     try {
       const status = await api.post<PumpLoginStatus>('/api/callout/bot-login', { address });
@@ -249,13 +224,11 @@ export function Callout() {
     }
   };
 
-  // publikacja callouta z wybranego konta
   const insertInPump = async () => {
     if (!selectedBot) {
       toast('Wybierz konto bota do publikacji', 'warn');
       return;
     }
-    // najpierw upewniamy się, że bot jest zalogowany (odświeżamy)
     try {
       const status = await api.post<PumpLoginStatus>('/api/callout/bot-login', { address: selectedBot });
       if (status.state !== 'logged_in') {
@@ -276,7 +249,6 @@ export function Callout() {
         botAddress: selectedBot,
       });
       if (r.status === 'login_required') {
-        // zaktualizuj stan w lokalnej liście
         setBotsLogin((prev) =>
           prev.map((b) => (b.address === selectedBot ? { ...b, status: { state: 'logged_out', account: null, message: r.message } } : b))
         );
@@ -287,7 +259,6 @@ export function Callout() {
     }
   };
 
-  // dla widoku portfeli: pomocnicze
   const names = useMemo(loadNames, []);
   const sources = useMemo(loadSources, []);
 
@@ -299,7 +270,6 @@ export function Callout() {
       <PageHeader icon={PageIcons.megaphone} title="Callout" desc="Napisz tekst, wybierz konto bota i opublikuj na pump.fun." />
 
       <div className="co-top">
-        {/* PANEL KREATORA CALLOUTA */}
         <Panel
           title="Nowy callout"
           actions={
@@ -401,7 +371,6 @@ export function Callout() {
           </div>
         </Panel>
 
-        {/* PANEL Z LISTĄ BOTÓW I STANEM LOGOWANIA */}
         <WalletsPanel
           account={account}
           accountError={accountError}
@@ -416,7 +385,7 @@ export function Callout() {
   );
 }
 
-// ---------- WALLETS PANEL (lista botów) ----------
+// ---------- WALLETS PANEL ----------
 
 interface WalletRow {
   key: string;
@@ -452,7 +421,7 @@ function WalletsPanel({
   botsLogin: { address: string; status: PumpLoginStatus; lastChecked: number | null }[];
   onBotLogin: (address: string) => void;
   names: Record<string, string>;
-  sources: Record<string, number>;
+  sources: Record<string, string>;
   wallet: any;
 }) {
   const rows = useMemo<WalletRow[]>(() => {
@@ -475,7 +444,6 @@ function WalletsPanel({
         balance: wallet.extra.find((x: any) => x.id === w.id)?.nativeBalance ?? null,
       });
     }
-    // sortowanie: najpierw zalogowane, potem reszta
     const loginMap = new Map(botsLogin.map((b) => [b.address, b.status]));
     const isLoggedIn = (addr: string) => loginMap.get(addr)?.state === 'logged_in';
     return out.sort((a, b) => Number(isLoggedIn(b.address)) - Number(isLoggedIn(a.address)) || ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role));
@@ -499,7 +467,7 @@ function WalletsPanel({
   const loginBadge = (addr: string) => {
     const entry = loginMap.get(addr);
     if (!entry) return <Badge tone="gray">Nie sprawdzono</Badge>;
-    const { status, lastChecked } = entry;
+    const { status } = entry;
     if (status.state === 'verification') {
       return (
         <span style={{ cursor: 'pointer' }} title={status.message} onClick={() => onBotLogin(addr)}>
