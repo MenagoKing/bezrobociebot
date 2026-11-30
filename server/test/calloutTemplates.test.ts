@@ -64,3 +64,11 @@ test('szablony calloutów: dodanie, edycja, lista, usunięcie', async () => {
   assert.equal(del.statusCode, 200);
   assert.equal((await app.inject({ method: 'GET', url: '/api/callout-templates' })).json<CalloutTemplate[]>().length, 0);
 });
+
+test('otwieranie calloutu na pump.fun: pusty tekst i brak nagłówka CSRF są odrzucane', async () => {
+  const app = await appP;
+  const empty = await app.inject({ method: 'POST', url: '/api/callout/open-pump', headers, payload: { text: '   ' } });
+  assert.equal(empty.statusCode, 400);
+  const noCsrf = await app.inject({ method: 'POST', url: '/api/callout/open-pump', payload: { text: '$BAN wchodzę' } });
+  assert.notEqual(noCsrf.statusCode, 200);
+});

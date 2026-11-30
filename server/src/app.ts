@@ -15,6 +15,7 @@ import { Vault } from './security/vault.ts';
 import { AccountService } from './services/accountService.ts';
 import { BackupService } from './services/backupService.ts';
 import { HealthMonitor } from './services/healthMonitor.ts';
+import { PumpCalloutBrowser } from './services/pumpCalloutBrowser.ts';
 import { StatsService } from './services/statsService.ts';
 import { WalletMonitor } from './services/walletMonitor.ts';
 import { SolanaRpc } from './solana/rpc.ts';
@@ -81,8 +82,9 @@ export function createApp(opts: { dbFile?: string } = {}) {
   coordinator = new Coordinator({ bus, repo, settings, market, queue, risk, engine, stats, errors, wallet, account, rpc, chains, evmClients });
   const health = new HealthMonitor(bus, repo, market, dbFile);
   const backup = new BackupService(db, repo, settings, errors, env.dataDir);
+  const pumpCallout = new PumpCalloutBrowser(env.dataDir);
 
-  return { env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup };
+  return { env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup, pumpCallout };
 }
 
 export type AppContext = ReturnType<typeof createApp>;

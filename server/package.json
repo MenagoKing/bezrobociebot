@@ -7,10 +7,13 @@
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.8",
     "pino": "^10.4.0",
+    "selenium-stealth": "^1.0.1",
+    "selenium-webdriver": "^4.54.0",
     "viem": "^2.58.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.11",
+    "@types/selenium-webdriver": "^4.35.7"
   }
 }

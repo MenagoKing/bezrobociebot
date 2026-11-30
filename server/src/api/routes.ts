@@ -11,6 +11,7 @@ import { openExternal } from '../core/openExternal.ts';
 import { CHART_TFS } from '../market/chartCandles.ts';
 import { UserError } from '../core/util.ts';
 import { WALLET_SECRETS } from '../services/accountService.ts';
+import { registerCalloutRoutes } from '../services/pumpCalloutBrowser.ts';
 
 function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
   const r = schema.safeParse(data ?? {});
@@ -183,6 +184,9 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     repo.deleteCalloutTemplate(parse(idParam, req.params).id);
     return { ok: true };
   });
+
+  // callout na pump.fun (okno Chrome): endpointy są razem z całą obsługą w services/pumpCalloutBrowser.ts
+  registerCalloutRoutes(app, ctx.pumpCallout);
 
   // ---------- rynek ----------
   app.get('/api/market', async () => ({ token: market.token, snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed }));
