@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { MarketAnalysis, MarketSnapshot, Position } from '../../shared/types.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
-import { StateMachine } from '../src/engine/stateMachine.ts';
-import { evaluateEntry, evaluateExit } from '../src/engine/strategy.ts';
+import { StateMachine, evaluateEntry, evaluateExit } from '../src/engine/trading.ts';
 
 const cfg = DEFAULT_SETTINGS.trading;
 const now = 1_000_000_000;

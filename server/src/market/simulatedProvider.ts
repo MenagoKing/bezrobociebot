@@ -13,6 +13,25 @@ const REGIMES: Record<Scenario, { drift: number; vol: number; volume: number }> 
   DOWNTREND: { drift: -0.00012, vol: 0.0015, volume: 1.1 },
 };
 const REGIME_NAMES = Object.keys(REGIMES) as Scenario[];
+
+/**
+ * Nagłe zdarzenia rynkowe nakładane na reżim: krótki, gwałtowny skok (pump) albo wyprzedaż (dump),
+ * z dużo większą liczbą transakcji i silną przewagą jednej strony. Służą do sprawdzania, jak strategia
+ * (zwłaszcza Kontra i stop-lossy) radzi sobie w trudnych warunkach — w trybie paper na symulatorze.
+ */
+export type ShockKind = 'pump' | 'dump';
+const SHOCKS: Record<ShockKind, { drift: number; vol: number; volume: number; sideBias: number; sizeMult: number }> = {
+  pump: { drift: 0.004, vol: 0.006, volume: 4.0, sideBias: 0.85, sizeMult: 1.8 },
+  dump: { drift: -0.006, vol: 0.008, volume: 4.5, sideBias: 0.15, sizeMult: 2.2 },
+};
+/** szansa na start zdarzenia w danej sekundzie (~raz na 30 min) */
+const SHOCK_CHANCE_PER_SEC = 1 / 1800;
+/** udział wyprzedaży wśród zdarzeń */
+const SHOCK_DUMP_SHARE = 0.45;
+const SHOCK_MIN_SEC = 30;
+const SHOCK_MAX_SEC = 120;
+/** min. przerwa między końcem jednego zdarzenia a startem kolejnego */
+const SHOCK_COOLDOWN_SEC = 600;
 const ADJ = ['Lunar', 'Turbo', 'Based', 'Cosmic', 'Neon', 'Sleepy', 'Rapid', 'Golden', 'Pixel', 'Quantum'];
 const NOUN = ['Cat', 'Frog', 'Penguin', 'Rocket', 'Whale', 'Doge', 'Otter', 'Moth', 'Goblin', 'Bean'];
 
@@ -40,6 +59,12 @@ interface SimState {
   simTime: number; // ms
   regime: Scenario;
   regimeUntil: number;
+  /** osobne ziarno dla zdarzeń, żeby bez zdarzenia przebieg ceny był taki sam jak bez tej funkcji */
+  shockRng: () => number;
+  shock: ShockKind | null;
+  shockUntil: number;
+  /** od kiedy wolno zacząć kolejne zdarzenie */
+  shockReadyAt: number;
   series: CandleSeries;
   volumeLog: { t: number; v: number; buy: boolean }[];
   /** pojedyncze transakcje „innych traderów” (do taktyki Kontra), ostatnie ~15 min */
@@ -57,9 +82,12 @@ export class SimulatedMarketProvider implements MarketProvider {
   private nativeUsd: (chain: string) => number;
   private nativeSymbol: (chain: string) => string;
 
-  constructor(nativeUsd: (chain: string) => number, nativeSymbol: (chain: string) => string) {
+  private shocksEnabled: boolean;
+
+  constructor(nativeUsd: (chain: string) => number, nativeSymbol: (chain: string) => string, opts: { shocks?: boolean } = {}) {
     this.nativeUsd = nativeUsd;
     this.nativeSymbol = nativeSymbol;
+    this.shocksEnabled = opts.shocks ?? true;
   }
 
   async getNativeUsd(chain: string): Promise<number> {
@@ -69,6 +97,25 @@ export class SimulatedMarketProvider implements MarketProvider {
   /** Aktualny reżim symulacji (do podglądu w panelu / testów). */
   currentRegime(address: string): Scenario | null {
     return this.states.get(address)?.regime ?? null;
+  }
+
+  /** Trwające nagłe zdarzenie (pump/dump) albo null. */
+  currentShock(address: string): ShockKind | null {
+    return this.states.get(address)?.shock ?? null;
+  }
+
+  /**
+   * Wymusza zdarzenie od teraz (testy, ręczne sprawdzanie strategii). Działa niezależnie od opcji `shocks`.
+   * Zwraca false, gdy token nie był jeszcze rozpoznany przez symulator.
+   */
+  triggerShock(address: string, kind: ShockKind, durationSec = 60): boolean {
+    const st = this.states.get(address);
+    if (!st) return false;
+    this.advance(st, Date.now());
+    st.shock = kind;
+    st.shockUntil = st.simTime + durationSec * 1000;
+    st.shockReadyAt = st.shockUntil + SHOCK_COOLDOWN_SEC * 1000;
+    return true;
   }
 
   async resolveToken(address: string, chain: string): Promise<TokenInfo> {
@@ -105,6 +152,10 @@ export class SimulatedMarketProvider implements MarketProvider {
       simTime: Date.now() - 3 * 3600_000,
       regime: 'BASE_BUILDING',
       regimeUntil: 0,
+      shockRng: mulberry32(hash(address) ^ 0x5bd1e995),
+      shock: null,
+      shockUntil: 0,
+      shockReadyAt: 0,
       series: new CandleSeries(15, 1200), // baza 15 s → przeliczalna na 15/30/60/300 s…
       volumeLog: [],
       tradeLog: [],
@@ -153,18 +204,21 @@ export class SimulatedMarketProvider implements MarketProvider {
         st.regime = REGIME_NAMES[Math.floor(st.rng() * REGIME_NAMES.length)]!;
         st.regimeUntil = st.simTime + (180 + st.rng() * 540) * 1000;
       }
-      const p = REGIMES[st.regime];
+      this.stepShock(st);
+      const s = st.shock ? SHOCKS[st.shock] : null;
+      const p = s ?? REGIMES[st.regime];
       // lekka siła powrotu, żeby cena nie uciekała w nieskończoność
       const anchor = Math.log(st.priceUsd / 0.0001) * -0.00002;
       const ret = p.drift + anchor + p.vol * this.gauss(st.rng);
       st.priceUsd = Math.max(1e-9, st.priceUsd * Math.exp(ret));
       const volume = (0.5 + st.rng()) * 2.5 * p.volume * (1 + Math.abs(ret) * 400);
       st.volumeLog.push({ t: st.simTime, v: volume, buy: ret >= 0 });
-      // pojedyncze transakcje: zwykle ~0–2 na sekundę, kierunek zgodny z ruchem ceny częściej niż przeciwny
-      const n = st.rng() < 0.35 * p.volume ? 1 + Math.floor(st.rng() * 2) : 0;
+      // pojedyncze transakcje: zwykle ~0–2 na sekundę, kierunek zgodny z ruchem ceny częściej niż przeciwny;
+      // w czasie zdarzenia więcej transakcji (do 3/s), większe kwoty i silna przewaga jednej strony
+      const n = s ? (st.rng() < 0.9 ? 1 + Math.floor(st.rng() * 3) : 0) : st.rng() < 0.35 * p.volume ? 1 + Math.floor(st.rng() * 2) : 0;
       for (let k = 0; k < n; k++) {
-        const buy = st.rng() < (ret >= 0 ? 0.65 : 0.35);
-        const usd = Math.round(Math.exp(this.gauss(st.rng) * 1.1 + 0.6) * 100) / 100; // log-normalnie, mediana ~1,8 USD
+        const buy = st.rng() < (s ? s.sideBias : ret >= 0 ? 0.65 : 0.35);
+        const usd = Math.round(Math.exp(this.gauss(st.rng) * 1.1 + 0.6) * (s ? s.sizeMult : 1) * 100) / 100; // log-normalnie, mediana ~1,8 USD
         st.tradeLog.push({ id: `sim-${++st.tradeSeq}`, ts: st.simTime, side: buy ? 'buy' : 'sell', usd, priceUsd: st.priceUsd, wallet: `sim-wallet-${Math.floor(st.rng() * 500)}` });
       }
       st.series.ingestTick(st.simTime, st.priceUsd, volume);
@@ -176,6 +230,16 @@ export class SimulatedMarketProvider implements MarketProvider {
     if (st.volumeLog.length > 100_000 || (st.volumeLog[0] && st.volumeLog[0].t < cutoff)) {
       st.volumeLog = st.volumeLog.filter((x) => x.t >= cutoff);
     }
+  }
+
+  /** Kończy trwające zdarzenie albo (rzadko, po przerwie) losuje nowe — z osobnego ziarna. */
+  private stepShock(st: SimState): void {
+    if (st.shock && st.simTime >= st.shockUntil) st.shock = null;
+    if (st.shock || !this.shocksEnabled || st.simTime < st.shockReadyAt) return;
+    if (st.shockRng() >= SHOCK_CHANCE_PER_SEC) return;
+    st.shock = st.shockRng() < SHOCK_DUMP_SHARE ? 'dump' : 'pump';
+    st.shockUntil = st.simTime + (SHOCK_MIN_SEC + st.shockRng() * (SHOCK_MAX_SEC - SHOCK_MIN_SEC)) * 1000;
+    st.shockReadyAt = st.shockUntil + SHOCK_COOLDOWN_SEC * 1000;
   }
 
   /** Stan symulacji żyje w pamięci — po restarcie odtwarzamy go z adresu (deterministyczne ziarno). */

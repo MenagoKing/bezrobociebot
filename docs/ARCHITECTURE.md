@@ -96,7 +96,7 @@ OFFLINE ─start─► IDLE ─sesja─► WATCHING ◄────────�
    każdy stan ─stop/E-stop─► IDLE ─► OFFLINE
 ```
 
-Przejścia są zdefiniowane w tabeli (`server/src/engine/stateMachine.ts`); niedozwolone przejście jest logowane jako błąd.
+Przejścia są zdefiniowane w tabeli (`server/src/engine/trading.ts`); niedozwolone przejście jest logowane jako błąd.
 
 ## 7. Koordynator
 
@@ -122,8 +122,7 @@ server/src/
   market/          providery, świece, analizator, MarketService
   solana/          base58, RPC, podpis ed25519, transakcje
   execution/       PaperExecutor, JupiterExecutor
-  engine/          maszyna stanów, strategia, kolejka zleceń, BotEngine
-  coordinator/     Coordinator, RiskManager
+  engine/          trading.ts — maszyna stanów, strategia, księga, RiskManager, kolejka zleceń, BotEngine, Coordinator
   services/        wallet, statystyki, health, backup
   api/             serwer HTTP, SSE, trasy
 server/test/       testy (node:test)

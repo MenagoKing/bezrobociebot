@@ -8,7 +8,7 @@ import { DEFAULT_TACTICS } from '../../shared/tactics.ts';
 import { createApp, stopServices } from '../src/app.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
 import { sleep } from '../src/core/util.ts';
-import { dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/strategy.ts';
+import { dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/trading.ts';
 import { cacheRefreshMs, pairLiquidityUsd } from '../src/market/liveProvider.ts';
 
 // Taktyka Kontra: reakcja na transakcje na rynku (wszystkie, także z własnych portfeli), losowa kwota, dynamiczne TP/SL.

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { type AppStateSnapshot, type SettingsSection, type Trade } from '../../../shared/types.ts';
 import type { AppContext } from '../app.ts';
 import { DEFAULT_SETTINGS, formatZodError } from '../config/schema.ts';
-import { LIVE_CONFIRM_PHRASE } from '../coordinator/coordinator.ts';
+import { LIVE_CONFIRM_PHRASE } from '../engine/trading.ts';
 import { openExternal } from '../core/openExternal.ts';
 import { CHART_TFS } from '../market/chartCandles.ts';
 import { UserError } from '../core/util.ts';

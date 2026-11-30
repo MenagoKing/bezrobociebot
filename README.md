@@ -163,7 +163,7 @@ Zmierzone lokalnie: ~100 MB RAM, CPU bliskie 0% przy jednej sesji.
 
 ## Rozbudowa
 
-- Nowa strategia: funkcje `evaluateEntry` / `evaluateExit` w `server/src/engine/strategy.ts` (czyste funkcje, łatwe do testów).
+- Nowa strategia: funkcje `evaluateEntry` / `evaluateExit` w `server/src/engine/trading.ts` (czyste funkcje, łatwe do testów).
 - Nowe źródło danych: interfejs `MarketProvider` (`server/src/market/provider.ts`).
 - Nowy sposób wykonania: interfejs `Executor` (`server/src/execution/executor.ts`).
 - Nowa sieć EVM: wpis w Ustawienia → Sieci i połączenia (bez zmian w kodzie); logika sieci w `server/src/chains/chainRegistry.ts`.

@@ -1,17 +1,13 @@
 import path from 'node:path';
 import { env } from './config/env.ts';
 import { SettingsService } from './config/settingsService.ts';
-import { Coordinator } from './coordinator/coordinator.ts';
-import { RiskManager } from './coordinator/riskManager.ts';
 import { ErrorMonitor } from './core/errorMonitor.ts';
 import { EventBus } from './core/eventBus.ts';
 import { logger, sanitize } from './core/logger.ts';
 import { errorMessage } from './core/util.ts';
 import { Db } from './db/database.ts';
 import { Repository } from './db/repository.ts';
-import { BotEngine } from './engine/botEngine.ts';
-import { Ledger } from './engine/ledger.ts';
-import { OrderQueue } from './engine/orderQueue.ts';
+import { BotEngine, Coordinator, Ledger, OrderQueue, RiskManager } from './engine/trading.ts';
 import { JupiterExecutor } from './execution/jupiterExecutor.ts';
 import { PaperExecutor } from './execution/paperExecutor.ts';
 import { MarketService } from './market/marketService.ts';
