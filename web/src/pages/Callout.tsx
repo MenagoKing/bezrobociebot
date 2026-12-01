@@ -157,7 +157,8 @@ export function Callout() {
   const botAddresses = useMemo(() => {
     if (!account) return [];
     const rows = buildRows(account).filter((r) => r.kind === 'solana');
-    return rows.map((r) => r.address);
+    const tradingAddresses = (account.tradingWallets ?? []).filter((w) => w.kind === 'solana').map((w) => w.address);
+    return [...rows.map((r) => r.address), ...tradingAddresses];
   }, [account]);
 
   useEffect(() => {
@@ -527,9 +528,8 @@ function WalletsPanel({
             {visible.map((r) => {
               const src = sources[r.address.toLowerCase()];
               const [roleLabel, roleTone] = ROLE_BADGE[r.role];
-              const isBot = r.role === 'active' || r.role === 'reserve';
               const loginState = loginMap.get(r.address)?.status.state;
-              const needsLogin = isBot && loginState !== 'logged_in' && loginState !== 'verification';
+              const needsLogin = loginState !== 'logged_in' && loginState !== 'verification';
               return (
                 <div key={r.key} className={`co-w-row${r.role === 'active' ? ' bot-active' : ''}`}>
                   <div className="co-w-id">
@@ -554,18 +554,14 @@ function WalletsPanel({
                     </ExtLink>
                   </div>
                   <div className="co-w-login">
-                    {isBot ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {loginBadge(r.address)}
-                        {needsLogin && (
-                          <button className="btn btn-sm btn-primary" onClick={() => onBotLogin(r.address)} title="Otwórz okno Chrome i zaloguj się na pump.fun">
-                            Zaloguj
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="faint">—</span>
-                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {loginBadge(r.address)}
+                      {needsLogin && (
+                        <button className="btn btn-sm btn-primary" onClick={() => onBotLogin(r.address)} title="Otwórz okno Chrome i zaloguj się na pump.fun">
+                          Zaloguj
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="co-w-bal">{r.balance !== null ? fmtSol(r.balance, false, 'SOL') : <span className="faint">—</span>}</div>
                   <div className="co-w-actions">

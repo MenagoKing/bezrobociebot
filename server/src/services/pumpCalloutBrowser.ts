@@ -16,6 +16,23 @@ const puppeteerAny = puppeteer as any;
 puppeteerAny.use(StealthPlugin());
 
 // ---------------------------------------------------------------------------
+//  Na Windows reguły kontroli aplikacji (np. Smart App Control) blokują
+//  uruchomienie pobranej przez Puppeteera binarki Chromium jako niezaufanej.
+//  System Chrome z Program Files jest podpisany i zaufany, więc używamy go,
+//  jeśli jest zainstalowany — zamiast binarki z cache Puppeteera.
+// ---------------------------------------------------------------------------
+function findSystemChrome(): string | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const candidates = [
+    path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+    path.join(process.env['LOCALAPPDATA'] ?? '', 'Google\\Chrome\\Application\\chrome.exe'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+const SYSTEM_CHROME = findSystemChrome();
+
+// ---------------------------------------------------------------------------
 //  Typy i stałe
 // ---------------------------------------------------------------------------
 export type CalloutOpenStatus = 'ready' | 'login_required' | 'partial';
@@ -128,6 +145,7 @@ export class PumpCalloutBrowser {
       browser = await puppeteerAny.launch({
         headless: false,
         userDataDir: this.profileDir,
+        ...(SYSTEM_CHROME ? { executablePath: SYSTEM_CHROME } : {}),
         args: [
           '--window-size=1280,900',
           '--no-sandbox',
