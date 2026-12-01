@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { TacticSet } from '../../../shared/types.ts';
 import { DEFAULT_TACTICS } from '../../../shared/tactics.ts';
 import { api } from '../api.ts';
 import { FieldInput, SettingsForm, type FieldGroup } from '../components/settings.tsx';
 import { matchesTactic, useTactics, type Tactic } from '../components/Playzone.tsx';
-import { ActionButton, PageHeader, Panel } from '../components/ui.tsx';
+import { ActionButton, PageHeader, Panel, Tabs } from '../components/ui.tsx';
 import { toast, useStore } from '../store.ts';
 
 const GROUPS: FieldGroup[] = [
@@ -191,6 +191,10 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
   const [draft, setDraft] = useState<TacticSet>(tactic.set);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const groups = draft.entryMode === 'counterflow' ? FLOW_GROUPS : GROUPS;
+  const tabOf = (g: FieldGroup) => g.tab ?? g.title;
+  const tabs = [...new Set(groups.map(tabOf))];
+  const [activeTab, setActiveTab] = useState(tabs[0] ?? '');
 
   useEffect(() => {
     if (!dirty) setDraft(tactic.set);
@@ -259,20 +263,25 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
           cichym rynku jest ciaśniejszy (maks. 12%). Twardy stop loss z Ustawień działa niezależnie.
         </div>
       )}
-      {(draft.entryMode === 'counterflow' ? FLOW_GROUPS : GROUPS).map((g) => (
-        <div className="form-section" key={g.title}>
-          <h4>{g.title}</h4>
-          <div className="form-grid">
-            {g.fields.map((f) => (
-              <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
-                <span className="field-label">{f.label}</span>
-                <FieldInput field={f} value={(draft as unknown as Record<string, unknown>)[f.key]} onChange={(v) => set(f.key, v)} />
-                {'help' in f && f.help && <span className="field-help">{f.help}</span>}
-              </label>
-            ))}
+      <div className="form-tabs">
+        <Tabs tabs={tabs.map((t) => [t, t] as [string, ReactNode])} value={activeTab} onChange={setActiveTab} />
+      </div>
+      {groups
+        .filter((g) => tabOf(g) === activeTab)
+        .map((g) => (
+          <div className="form-section" key={g.title}>
+            {g.tab && <h4>{g.title}</h4>}
+            <div className="form-grid form-aligned">
+              {g.fields.map((f) => (
+                <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
+                  <span className="field-label">{f.label}</span>
+                  <FieldInput field={f} value={(draft as unknown as Record<string, unknown>)[f.key]} onChange={(v) => set(f.key, v)} />
+                  {'help' in f && f.help && <span className="field-help">{f.help}</span>}
+                </label>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
     </Panel>
   );
 }
