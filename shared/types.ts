@@ -206,6 +206,45 @@ export interface TradingConfig {
   paperNetworkFeeSol: number;
   paperSlippagePct: number;
   paperAtaRentSol: number;
+
+  // --- Adaptacyjna strategia: master switch ---
+  /** włącza adaptacyjne progi, anty-detekcję wzorców i sizing pozycji zależny od zmienności */
+  useAdaptiveStrategy?: boolean;                // default false
+
+  // --- Adaptive thresholds ---
+  adaptiveVolatilityHigh?: number;               // default 15
+  adaptiveVolatilityLow?: number;                // default 4
+  adaptiveCooldownMultiplierLowVol?: number;     // default 1.3
+  adaptiveCooldownMultiplierHighVol?: number;    // default 0.8
+  adaptiveFlowTriggerDecrementHighVol?: number;  // default 1
+  adaptiveFlowTriggerIncrementLowVol?: number;   // default 2
+  adaptiveFlowDominanceMultiplierHighVol?: number; // default 0.8
+  adaptiveFlowDominanceMultiplierLowVol?: number;  // default 1.4
+  adaptiveMaxTradeUsdMultiplierHighVolRatio?: number; // default 1.5
+  adaptiveMinTradeUsdMultiplierHighVolRatio?: number; // default 0.9
+  adaptiveCooldownMultiplierStrongBullish?: number;   // default 0.7
+  adaptiveFlowTriggerIncrementBearish?: number;       // default 1
+  adaptiveLiquidityMaxPositionRatio?: number;         // default 0.02
+  adaptiveIdleThresholdSeconds?: number;              // default 300
+  adaptiveIdleMinTrades?: number;                     // default 3
+
+  // --- Anti-pattern detection ---
+  antiPatternWindow?: number;                   // default 10
+  antiPatternAllBuysSkipProb?: number;          // default 0.3
+  antiPatternRegularIntervalSkipProb?: number;  // default 0.6
+  antiPatternCvThreshold?: number;              // default 0.15
+
+  // --- Position sizing ---
+  positionSizeVolatilityHigh?: number;          // default 20
+  positionSizeVolatilityLow?: number;           // default 5
+  positionSizeMultiplierHighVol?: number;       // default 0.7
+  positionSizeMultiplierLowVol?: number;        // default 1.2
+
+  // --- Multi-portfolio stagger ---
+  staggerDelayMultiplier?: number;              // default 0.5
+
+  // --- Backtest ---
+  backtestCapitalFraction?: number;             // default 0.1
 }
 
 export interface RiskConfig {

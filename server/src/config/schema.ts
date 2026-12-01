@@ -53,6 +53,38 @@ export const tradingSchema = z
     paperNetworkFeeSol: z.number().min(0).max(0.1),
     paperSlippagePct: pct(50),
     paperAtaRentSol: z.number().min(0).max(0.1),
+
+    useAdaptiveStrategy: z.boolean().optional(),
+
+    adaptiveVolatilityHigh: z.number().min(0).max(1000).optional(),
+    adaptiveVolatilityLow: z.number().min(0).max(1000).optional(),
+    adaptiveCooldownMultiplierLowVol: z.number().min(0).max(10).optional(),
+    adaptiveCooldownMultiplierHighVol: z.number().min(0).max(10).optional(),
+    adaptiveFlowTriggerDecrementHighVol: z.number().min(0).max(100).optional(),
+    adaptiveFlowTriggerIncrementLowVol: z.number().min(0).max(100).optional(),
+    adaptiveFlowDominanceMultiplierHighVol: z.number().min(0).max(10).optional(),
+    adaptiveFlowDominanceMultiplierLowVol: z.number().min(0).max(10).optional(),
+    adaptiveMaxTradeUsdMultiplierHighVolRatio: z.number().min(0).max(10).optional(),
+    adaptiveMinTradeUsdMultiplierHighVolRatio: z.number().min(0).max(10).optional(),
+    adaptiveCooldownMultiplierStrongBullish: z.number().min(0).max(10).optional(),
+    adaptiveFlowTriggerIncrementBearish: z.number().min(0).max(100).optional(),
+    adaptiveLiquidityMaxPositionRatio: z.number().min(0).max(1).optional(),
+    adaptiveIdleThresholdSeconds: z.number().min(0).max(86_400).optional(),
+    adaptiveIdleMinTrades: z.number().min(0).max(1000).optional(),
+
+    antiPatternWindow: z.number().min(0).max(1000).optional(),
+    antiPatternAllBuysSkipProb: z.number().min(0).max(1).optional(),
+    antiPatternRegularIntervalSkipProb: z.number().min(0).max(1).optional(),
+    antiPatternCvThreshold: z.number().min(0).max(10).optional(),
+
+    positionSizeVolatilityHigh: z.number().min(0).max(1000).optional(),
+    positionSizeVolatilityLow: z.number().min(0).max(1000).optional(),
+    positionSizeMultiplierHighVol: z.number().min(0).max(10).optional(),
+    positionSizeMultiplierLowVol: z.number().min(0).max(10).optional(),
+
+    staggerDelayMultiplier: z.number().min(0).max(10).optional(),
+
+    backtestCapitalFraction: z.number().min(0).max(1).optional(),
   })
   .refine((v) => v.maxTradeUsd >= v.minTradeUsd, {
     message: 'Maksymalna kwota musi być ≥ minimalnej',
@@ -244,6 +276,38 @@ export const DEFAULT_SETTINGS: AppSettings = {
     paperNetworkFeeSol: 0.000005,
     paperSlippagePct: 0.5,
     paperAtaRentSol: 0.00203928,
+
+    useAdaptiveStrategy: false,
+
+    adaptiveVolatilityHigh: 15,
+    adaptiveVolatilityLow: 4,
+    adaptiveCooldownMultiplierLowVol: 1.3,
+    adaptiveCooldownMultiplierHighVol: 0.8,
+    adaptiveFlowTriggerDecrementHighVol: 1,
+    adaptiveFlowTriggerIncrementLowVol: 2,
+    adaptiveFlowDominanceMultiplierHighVol: 0.8,
+    adaptiveFlowDominanceMultiplierLowVol: 1.4,
+    adaptiveMaxTradeUsdMultiplierHighVolRatio: 1.5,
+    adaptiveMinTradeUsdMultiplierHighVolRatio: 0.9,
+    adaptiveCooldownMultiplierStrongBullish: 0.7,
+    adaptiveFlowTriggerIncrementBearish: 1,
+    adaptiveLiquidityMaxPositionRatio: 0.02,
+    adaptiveIdleThresholdSeconds: 300,
+    adaptiveIdleMinTrades: 3,
+
+    antiPatternWindow: 10,
+    antiPatternAllBuysSkipProb: 0.3,
+    antiPatternRegularIntervalSkipProb: 0.6,
+    antiPatternCvThreshold: 0.15,
+
+    positionSizeVolatilityHigh: 20,
+    positionSizeVolatilityLow: 5,
+    positionSizeMultiplierHighVol: 0.7,
+    positionSizeMultiplierLowVol: 1.2,
+
+    staggerDelayMultiplier: 0.5,
+
+    backtestCapitalFraction: 0.1,
   },
   risk: {
     maxDeployedUsd: 1.5,

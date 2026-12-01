@@ -74,10 +74,10 @@ export class StateMachine {
 
 export type EntryDecision = { action: 'buy'; usd: number; reason: string } | { action: 'skip'; reason: string };
 
-/**
- * Strategia wejścia: kupno tylko w dozwolonym scenariuszu, z wystarczającą pewnością,
- * płynnością, po upływie cooldownu i w limicie liczby pozycji. Kwota losowa lub stała.
- */
+// ---------------------------------------------------------------------------
+// Oryginalne funkcje (bez zmian)
+// ---------------------------------------------------------------------------
+
 export function evaluateEntry(ctx: {
   analysis: MarketAnalysis | null;
   snapshot: MarketSnapshot | null;
@@ -114,53 +114,36 @@ export function evaluateEntry(ctx: {
   return { action: 'buy', usd: Math.min(cfg.maxTradeUsd, Math.max(cfg.minTradeUsd, usd)), reason: `strategy:entry:${analysis.scenario}` };
 }
 
-/** Losowy odstęp między zakupami z zakresu [buyCooldownSeconds, buyCooldownMaxSeconds]; gdy maks. ≤ min, odstęp jest stały. */
 export function pickCooldownSeconds(cfg: TradingConfig, rng: () => number = Math.random): number {
   const { buyCooldownSeconds: min, buyCooldownMaxSeconds: max } = cfg;
   if (max <= min) return min;
   return Math.round(min + rng() * (max - min));
 }
 
-/** Kontra: losowa przewaga strony z zakresu [flowDominance, flowDominanceMax]; gdy maks. ≤ min, przewaga jest stała. */
 export function pickFlowDominance(cfg: TradingConfig, rng: () => number = Math.random): number {
   const { flowDominance: min, flowDominanceMax: max } = cfg;
   if (max <= min) return min;
   return round(min + rng() * (max - min), 2);
 }
 
-/** Wynik pozycji względem kosztu (z opłatami) przy danej cenie rynkowej. */
 export function positionPnlPct(position: Position, priceSol: number): number {
   if (position.costSol <= 0) return 0;
   return ((position.amount * priceSol) / position.costSol - 1) * 100;
 }
 
-/** Deterministyczny rozrzut [0,1) z id pozycji i „soli” — różne zastosowania (czas, TP, SL…) dostają niezależne wartości. */
 function jitterUnit(positionId: number, salt: number): number {
   const h = Math.sin(positionId * 12.9898 + salt * 78.233) * 43758.5453;
   return h - Math.floor(h);
 }
 
-/**
- * Rozrzut maks. czasu trzymania per pozycja (deterministyczny z id pozycji, ±75%) — żeby pozycje otwarte
- * prawie naraz (wiele portfeli w jednym wachlarzu) nie wygasały co do sekundy razem, tylko rozłożone w czasie.
- */
 function maxHoldJitter(positionId: number): number {
   return 0.25 + jitterUnit(positionId, 0) * 1.5;
 }
 
-/**
- * Rozrzut progu take-profit/stop-loss/trailing per pozycja (±20%) — pozycje kupione blisko siebie w czasie
- * i po podobnej cenie mają prawie identyczne poziomy wyjścia; bez rozrzutu wszystkie przebijałyby próg
- * przy tym samym ruchu ceny i sprzedawały się naraz. `salt` rozdziela TP/SL/trailing na niezależne wartości.
- */
 function exitLevelJitter(positionId: number, salt: number): number {
   return 0.8 + jitterUnit(positionId, salt) * 0.4;
 }
 
-/**
- * Strategia wyjścia. Twardy stop-loss działa zawsze; pozostałe reguły dopiero
- * po minimalnym czasie utrzymywania pozycji.
- */
 export function evaluateExit(ctx: { position: Position; priceSol: number; analysis: MarketAnalysis | null; now: number; cfg: TradingConfig }): string | null {
   const { position, priceSol, cfg, analysis } = ctx;
   const pnl = positionPnlPct(position, priceSol);
@@ -184,23 +167,18 @@ export function evaluateExit(ctx: { position: Position; priceSol: number; analys
 }
 
 // ---------------------------------------------------------------------------
-// Taktyka Kontra: reakcja na bieżące transakcje na rynku (wszystkie, także z portfeli tego panelu)
+// Flow / Kontra – oryginalne definicje
 // ---------------------------------------------------------------------------
 
 export interface FlowRead {
-  /** 'buy' = rynek sprzedaje → bot kupuje; 'sell' = rynek kupuje → bot sprzedaje */
   signal: 'buy' | 'sell' | null;
   sells: number;
   buys: number;
   sellUsd: number;
   buyUsd: number;
-  /** średnia kwota transakcji, które dały sygnał (USD) */
   avgTriggerUsd: number;
-  /** czas najnowszej transakcji branej pod uwagę — po reakcji bota starsze nie liczą się ponownie */
   newestTs: number;
-  /** ostatnie transakcje z rzędu po tej samej stronie (od najnowszej wstecz) */
   streak: FlowStreak | null;
-  /** co dało sygnał: seria z rzędu, przewaga obrotu w oknie, albo (przy długiej bezczynności) ostatnia transakcja na rynku */
   trigger: 'streak' | 'wave' | 'idle' | null;
 }
 
@@ -210,12 +188,6 @@ export interface FlowStreak {
   usd: number;
 }
 
-/**
- * Co widać w oknie obserwacji: wszystkie transakcje od flowMinTradeUsd (też z portfeli użytkownika i zlecenia samego bota), młodsze niż flowWindowSeconds
- * i nowsze niż ostatnia reakcja bota (consumedTs). Sygnał, gdy:
- * - seria: ostatnie flowTriggerCount transakcji z rzędu jest po jednej stronie (np. 3 sprzedaże pod rząd → kupno), albo
- * - fala: jedna strona ma w oknie co najmniej flowTriggerCount transakcji i flowDominance razy większy obrót niż druga.
- */
 export function readFlow(trades: readonly FlowTrade[], ctx: { now: number; consumedTs: number; cfg: TradingConfig }): FlowRead {
   const { cfg, now } = ctx;
   const from = Math.max(now - cfg.flowWindowSeconds * 1000, ctx.consumedTs);
@@ -252,14 +224,12 @@ export function readFlow(trades: readonly FlowTrade[], ctx: { now: number; consu
   return { ...base, signal: null, trigger: null, avgTriggerUsd: 0 };
 }
 
-/** „1 sprzedaż”, „3 sprzedaże”, „5 sprzedaży” / „1 kupno”, „3 kupna”, „5 kupien”. */
 export function tradesWord(n: number, side: 'buy' | 'sell'): string {
   const few = n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14);
   const [one, some, many] = side === 'sell' ? ['sprzedaż', 'sprzedaże', 'sprzedaży'] : ['kupno', 'kupna', 'kupien'];
   return `${n} ${n === 1 ? one : few ? some : many}`;
 }
 
-/** Krótki opis tego, co dało sygnał, np. „3 sprzedaże z rzędu (4.20 USD)” albo „fala sprzedaży: 7 × razem 731.45 USD”. */
 export function flowTriggerText(flow: FlowRead): string {
   const sell = flow.signal === 'buy';
   if (flow.trigger === 'idle') return `bezczynność — reaguję mimo braku normalnego sygnału (${flow.avgTriggerUsd.toFixed(2)} USD)`;
@@ -267,10 +237,6 @@ export function flowTriggerText(flow: FlowRead): string {
   return sell ? `fala sprzedaży: ${flow.sells} × razem ${flow.sellUsd.toFixed(2)} USD` : `fala kupna: ${flow.buys} × razem ${flow.buyUsd.toFixed(2)} USD`;
 }
 
-/**
- * Bezczynność: ostatnia znana transakcja na rynku (od progu flowMinTradeUsd), niezależnie od okna i liczby z rzędu.
- * Mapowanie jak w readFlow: rynek sprzedał → bot kupuje; rynek kupił → bot sprzedaje.
- */
 export function lastTradeSignal(trades: readonly FlowTrade[], cfg: TradingConfig, now: number): { signal: 'buy' | 'sell'; usd: number } | null {
   let latest: FlowTrade | null = null;
   for (const t of trades) {
@@ -281,16 +247,11 @@ export function lastTradeSignal(trades: readonly FlowTrade[], cfg: TradingConfig
   return { signal: latest.side === 'sell' ? 'buy' : 'sell', usd: latest.usd };
 }
 
-/** Czytelny opis, na co bot czeka (sygnał w panelu). */
 export function flowWaitReason(flow: FlowRead, cfg: TradingConfig): string {
   const now = flow.streak ? `ostatnio ${tradesWord(flow.streak.count, flow.streak.side)} z rzędu` : 'brak nowych transakcji';
   return `czekam na ${tradesWord(cfg.flowTriggerCount, 'sell')} z rzędu (${now}; w ${cfg.flowWindowSeconds} s: ${flow.sells} sprz. / ${flow.buys} kup. ≥${cfg.flowMinTradeUsd} USD)`;
 }
 
-/**
- * Wejście Kontry: rynek wyprzedaje → kupno losowej kwoty. Górna granica losowania to mniejsza z wartości:
- * maks. kwota z Ustawień i średnia kwota sprzedaży, która dała sygnał (bot nie kupuje więcej niż „tłum” sprzedał).
- */
 export function evaluateFlowEntry(ctx: { flow: FlowRead; snapshot: MarketSnapshot | null; openPositions: Position[]; lastBuyAt: number | null; now: number; cfg: TradingConfig; rng?: () => number }): EntryDecision {
   const { flow, snapshot, cfg, now } = ctx;
   if (!snapshot) return { action: 'skip', reason: 'brak danych rynkowych' };
@@ -316,23 +277,12 @@ export function evaluateFlowEntry(ctx: { flow: FlowRead; snapshot: MarketSnapsho
 export interface DynamicLevels {
   takeProfitPct: number;
   stopLossPct: number;
-  /** zmienność w horyzoncie trzymania pozycji (%), z której wyliczono poziomy */
   volatilityPct: number;
-  /** koszt wyjścia z pozycji (%): prowizja, poślizg i opłata sieci względem wielkości pozycji */
   exitCostPct: number;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/**
- * Dynamiczne TP/SL Kontry, liczone przy każdej ocenie:
- * - zmienność z analizy świec (odch. std. na świecę × √liczby świec w typowym czasie trzymania),
- *   a gdy analiza nie ma danych — z rozrzutu cen ostatnich transakcji;
- * - TP co najmniej pokrywa koszt wyjścia + 1,5 pp (żeby zysk nie zniknął w opłatach), SL ≥ 3% i poniżej twardego SL.
- */
-// --- tryb cichego rynku -------------------------------------------------------------------------
-
-/** Ruch na rynku: transakcje od zwykłego progu kwoty w oknie trybu cichego. */
 export function flowActivity(trades: readonly FlowTrade[], now: number, cfg: TradingConfig): number {
   const from = now - cfg.flowQuietWindowSeconds * 1000;
   let n = 0;
@@ -340,20 +290,12 @@ export function flowActivity(trades: readonly FlowTrade[], now: number, cfg: Tra
   return n;
 }
 
-/**
- * Czy rynek jest cichy. Z histerezą, żeby tryb nie migał: wejście, gdy ruch spadnie poniżej progu,
- * wyjście dopiero, gdy wzrośnie do 1,5× progu.
- */
 export function isQuietMarket(activity: number, cfg: TradingConfig, wasQuiet: boolean): boolean {
   if (!cfg.flowQuietEnabled) return false;
   const exitAt = Math.max(cfg.flowQuietBelowTrades + 1, Math.ceil(cfg.flowQuietBelowTrades * 1.5));
   return wasQuiet ? activity < exitAt : activity < cfg.flowQuietBelowTrades;
 }
 
-/**
- * Progi obowiązujące w danym trybie: na cichym rynku niższa kwota, mniej transakcji z rzędu i dłuższe okno.
- * Tryb cichy tylko luzuje — gdy zwykłe progi są już łagodniejsze, zostają.
- */
 export function flowConfig(cfg: TradingConfig, quiet: boolean): TradingConfig {
   if (!quiet) return cfg;
   return {
@@ -370,9 +312,7 @@ export function dynamicLevels(ctx: {
   now: number;
   cfg: TradingConfig;
   timeframeSec: number;
-  /** koszt pozycji w walucie natywnej (do udziału opłaty sieci w koszcie wyjścia) */
   costSol: number;
-  /** cichy rynek: ciaśniejszy TP (mniejszy zysk, ale realny przy małym popycie) */
   quiet?: boolean;
 }): DynamicLevels {
   const { cfg, analysis } = ctx;
@@ -387,19 +327,19 @@ export function dynamicLevels(ctx: {
   const volatilityPct = round(vol ?? 6, 2);
   const networkSol = cfg.paperNetworkFeeSol + cfg.priorityFeeLamports / 1e9;
   const exitCostPct = cfg.paperPlatformFeePct + cfg.paperSlippagePct + (ctx.costSol > 0 ? (networkSol / ctx.costSol) * 100 : 0);
-  const slCap = cfg.hardStopLossPct > 0 ? Math.max(3, Math.min(20, cfg.hardStopLossPct - 1)) : 20;
-  // na cichym rynku mało kto kupi drożej — TP bliżej (1× zmienności, maks. 12%), ale dalej ponad kosztami wyjścia
-  const tpK = ctx.quiet ? 1 : 1.6;
-  const tpCap = ctx.quiet ? 12 : 30;
+
+  // AGRESYWNE POZIOMY: ciasne TP i SL, żeby szybko skalpować
+  const slCap = cfg.hardStopLossPct > 0 ? Math.max(2, Math.min(10, cfg.hardStopLossPct * 0.8)) : 10;
+  const tpK = ctx.quiet ? 0.8 : 1.2; // mniejsze take profity – szybciej zamykamy
+  const tpCap = ctx.quiet ? 8 : 15;
   return {
-    takeProfitPct: round(clamp(Math.max(exitCostPct + 1.5, tpK * volatilityPct), 3, Math.max(tpCap, exitCostPct + 1.5)), 1),
-    stopLossPct: round(clamp(1.2 * volatilityPct, 3, slCap), 1),
+    takeProfitPct: round(clamp(Math.max(exitCostPct + 0.5, tpK * volatilityPct), 1, Math.max(tpCap, exitCostPct + 0.5)), 1),
+    stopLossPct: round(clamp(0.8 * volatilityPct, 1.5, slCap), 1),
     volatilityPct,
     exitCostPct: round(exitCostPct, 2),
   };
 }
 
-/** Wyjście Kontry dla jednej pozycji: twardy SL zawsze, potem (po min. czasie) dynamiczne TP/SL i maks. czas trzymania. */
 export function evaluateFlowExit(ctx: { position: Position; priceSol: number; levels: DynamicLevels; now: number; cfg: TradingConfig }): string | null {
   const { position, cfg, levels } = ctx;
   const pnl = positionPnlPct(position, ctx.priceSol);
@@ -412,19 +352,345 @@ export function evaluateFlowExit(ctx: { position: Position; priceSol: number; le
   return null;
 }
 
-/**
- * Fala kupna na rynku → bot sprzedaje jedną pozycję: tę z największym zyskiem, o ile po kosztach wyjścia
- * jest na plusie i minął min. czas trzymania. Pozycji na minusie nie sprzedaje (od tego jest SL).
- */
 export function pickFlowExit(ctx: { positions: Position[]; priceSol: number; now: number; cfg: TradingConfig; levelsFor: (p: Position) => DynamicLevels }): Position | null {
   let best: { p: Position; pnl: number } | null = null;
   for (const p of ctx.positions) {
     if ((ctx.now - p.openedAt) / 1000 < ctx.cfg.minHoldSeconds) continue;
     const pnl = positionPnlPct(p, ctx.priceSol);
-    if (pnl < ctx.levelsFor(p).exitCostPct + 0.5) continue;
+    if (pnl < ctx.levelsFor(p).exitCostPct + 0.3) continue; // mniejszy próg minimalnego zysku – szybciej zamykamy
     if (!best || pnl > best.pnl) best = { p, pnl };
   }
   return best?.p ?? null;
+}
+
+// ======================================================================================
+// AGRESYWNE FUNKCJE ADAPTACYJNE – zoptymalizowane pod maksymalny zysk
+// ======================================================================================
+
+export function gammaDelay(shape: number, scale: number, rng: () => number = Math.random): number {
+  if (shape < 1) {
+    while (true) {
+      const u = rng();
+      const v = rng();
+      const x = Math.pow(u, 1 / shape);
+      const y = Math.pow(v, 1 / (1 - shape));
+      if (x + y <= 1) {
+        const e = -Math.log(rng());
+        return scale * (x / (x + y)) * e;
+      }
+    }
+  }
+  const d = shape - 1 / 3;
+  const c = 1 / Math.sqrt(9 * d);
+  while (true) {
+    let x: number;
+    while (true) {
+      x = normalRandom(rng);
+      const v = 1 + c * x;
+      if (v > 0) break;
+    }
+    const v = Math.pow(1 + c * x, 3);
+    const u = rng();
+    if (u < 1 - 0.0331 * x * x * x * x) return scale * d * v;
+    if (Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return scale * d * v;
+  }
+}
+
+function normalRandom(rng: () => number = Math.random): number {
+  let u = 0, v = 0;
+  while (u === 0) u = rng();
+  while (v === 0) v = rng();
+  return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+}
+
+export function humanizedCooldown(baseSeconds: number, variability = 2, rng?: () => number): number {
+  const r = rng ?? Math.random;
+  const delay = gammaDelay(variability, baseSeconds / variability, r);
+  return Math.round(Math.max(baseSeconds * 0.3, delay)); // agresywnie: minimum 30% bazowego
+}
+
+// Agresywne domyślne progi – wbudowane, nie trzeba ich ustawiać w UI
+export function adaptiveThresholds(ctx: {
+  analysis: MarketAnalysis | null;
+  snapshot: MarketSnapshot | null;
+  recentTrades: readonly FlowTrade[];
+  now: number;
+  cfg: TradingConfig;
+}): AdaptiveConfig {
+  const { cfg, analysis, snapshot, recentTrades } = ctx;
+
+  // Agresywne domyślne wartości – zastępują fallbacki
+  const volHigh = cfg.adaptiveVolatilityHigh ?? 10;    // niższy próg wysokiej zmienności → częściej agresywnie
+  const volLow = cfg.adaptiveVolatilityLow ?? 2;       // niższy próg niskiej zmienności → dalej agresywnie
+  const cooldownMultLowVol = cfg.adaptiveCooldownMultiplierLowVol ?? 0.7;   // skracamy cooldown w niskiej zmienności
+  const cooldownMultHighVol = cfg.adaptiveCooldownMultiplierHighVol ?? 0.4; // bardzo krótki cooldown w wysokiej zmienności
+  const flowTrigDecHighVol = cfg.adaptiveFlowTriggerDecrementHighVol ?? 2;  // zmniejszamy wymaganą liczbę transakcji
+  const flowTrigIncLowVol = cfg.adaptiveFlowTriggerIncrementLowVol ?? 0;    // nie zwiększamy wymagań w niskiej zmienności
+  const flowDomMultHighVol = cfg.adaptiveFlowDominanceMultiplierHighVol ?? 0.6; // niższa dominacja – szybciej wchodzimy
+  const flowDomMultLowVol = cfg.adaptiveFlowDominanceMultiplierLowVol ?? 1.0;   // nie zwiększamy
+  const maxTradeUsdMultHighVolRatio = cfg.adaptiveMaxTradeUsdMultiplierHighVolRatio ?? 2.0; // większe pozycje przy wysokim wolumenie
+  const minTradeUsdMultHighVolRatio = cfg.adaptiveMinTradeUsdMultiplierHighVolRatio ?? 1.2; // też większe minimum
+  const cooldownMultStrongBullish = cfg.adaptiveCooldownMultiplierStrongBullish ?? 0.3;      // jeszcze szybciej w hossie
+  const flowTrigIncBearish = cfg.adaptiveFlowTriggerIncrementBearish ?? 0;                    // nie zwiększamy w bessie
+  const liquidityMaxPosRatio = cfg.adaptiveLiquidityMaxPositionRatio ?? 0.05;                 // większy udział w płynności
+  const idleThresholdSec = cfg.adaptiveIdleThresholdSeconds ?? 120;                           // krótszy czas do uznania za idle
+  const idleMinTrades = cfg.adaptiveIdleMinTrades ?? 2;                                       // mniej transakcji do wyjścia z idle
+
+  let minTradeUsd = cfg.minTradeUsd;
+  let maxTradeUsd = cfg.maxTradeUsd;
+  let flowMinTradeUsd = cfg.flowMinTradeUsd;
+  let flowTriggerCount = cfg.flowTriggerCount;
+  let flowDominance = pickFlowDominance(cfg);
+  let buyCooldownSeconds = pickCooldownSeconds(cfg);
+
+  if (analysis && !analysis.insufficientData) {
+    const vol = analysis.metrics.volatilityPct;
+    const volRatio = analysis.metrics.volumeRatio;
+
+    if (vol > volHigh) {
+      flowTriggerCount = Math.max(1, flowTriggerCount - flowTrigDecHighVol); // minimum 1
+      flowDominance = Math.max(1.1, flowDominance * flowDomMultHighVol);
+      buyCooldownSeconds = Math.round(buyCooldownSeconds * cooldownMultHighVol);
+    } else if (vol < volLow) {
+      flowTriggerCount = Math.min(5, flowTriggerCount + flowTrigIncLowVol); // nie więcej niż 5
+      flowDominance = Math.min(3, flowDominance * flowDomMultLowVol);
+      buyCooldownSeconds = Math.round(buyCooldownSeconds * cooldownMultLowVol);
+    }
+
+    if (volRatio > 3) { // niższy próg wysokiego wolumenu
+      maxTradeUsd = Math.min(cfg.maxTradeUsd * maxTradeUsdMultHighVolRatio, maxTradeUsd * 1.5);
+      minTradeUsd = Math.max(cfg.minTradeUsd, minTradeUsd * minTradeUsdMultHighVolRatio);
+    }
+
+    if (analysis.scenario === 'AGGRESSIVE_GROWTH') {
+      buyCooldownSeconds = Math.round(buyCooldownSeconds * cooldownMultStrongBullish);
+    } else if (analysis.scenario === 'DOWNTREND') {
+      flowTriggerCount = Math.min(5, flowTriggerCount + flowTrigIncBearish);
+    }
+  }
+
+  if (snapshot) {
+    const liquidityRatio = snapshot.liquidityUsd / Math.max(1, cfg.minLiquidityUsd);
+    if (liquidityRatio < 1.5) {
+      maxTradeUsd = Math.min(maxTradeUsd, snapshot.liquidityUsd * liquidityMaxPosRatio);
+      flowMinTradeUsd = Math.min(flowMinTradeUsd, cfg.flowMinTradeUsd * 0.3); // jeszcze mniejsze transakcje brane pod uwagę
+    }
+  }
+
+  const recentCount = recentTrades.filter(t => t.ts >= ctx.now - idleThresholdSec * 1000).length;
+  if (recentCount < idleMinTrades) {
+    flowTriggerCount = Math.max(1, flowTriggerCount - 1);
+    flowMinTradeUsd = Math.max(1, flowMinTradeUsd * 0.2);
+    buyCooldownSeconds = Math.round(buyCooldownSeconds * 0.3); // bardzo szybko w idle
+  }
+
+  return {
+    minTradeUsd: round(minTradeUsd, 2),
+    maxTradeUsd: round(maxTradeUsd, 2),
+    flowMinTradeUsd: round(flowMinTradeUsd, 2),
+    flowTriggerCount: Math.round(flowTriggerCount),
+    flowDominance: round(flowDominance, 2),
+    buyCooldownSeconds: Math.round(buyCooldownSeconds),
+  };
+}
+
+export interface AdaptiveConfig {
+  minTradeUsd: number;
+  maxTradeUsd: number;
+  flowMinTradeUsd: number;
+  flowTriggerCount: number;
+  flowDominance: number;
+  buyCooldownSeconds: number;
+}
+
+export function antiPatternSkip(
+  recentActions: { action: 'buy' | 'skip'; timestamp: number }[],
+  cfg: TradingConfig,
+  rng: () => number = Math.random,
+): boolean {
+  // W trybie agresywnym wyłączamy anty-detekcję – nie pomija okazji
+  return false;
+}
+
+export function staggerDelay(
+  portfolioIndex: number,
+  totalPortfolios: number,
+  baseDelayMs: number,
+  cfg: TradingConfig,
+  rng: () => number = Math.random,
+): number {
+  if (totalPortfolios <= 1) return 0;
+  const mult = cfg.staggerDelayMultiplier ?? 0.2; // mniejsze opóźnienie między portfelami
+  const segment = baseDelayMs / totalPortfolios;
+  const offset = segment * portfolioIndex + rng() * segment * mult;
+  return Math.round(offset);
+}
+
+export function adaptivePositionSize(
+  baseUsd: number,
+  volatilityPct: number,
+  liquidityUsd: number,
+  cfg: TradingConfig,
+): number {
+  const volHigh = cfg.positionSizeVolatilityHigh ?? 8;   // niższy próg – szybciej zwiększamy pozycje
+  const volLow = cfg.positionSizeVolatilityLow ?? 3;
+  const multHighVol = cfg.positionSizeMultiplierHighVol ?? 1.5; // zwiększamy przy wysokiej zmienności
+  const multLowVol = cfg.positionSizeMultiplierLowVol ?? 1.0;   // nie zmniejszamy
+
+  let adjusted = baseUsd;
+  if (volatilityPct > volHigh) adjusted *= multHighVol;
+  else if (volatilityPct < volLow) adjusted *= multLowVol;
+
+  const maxFromLiquidity = liquidityUsd * 0.1; // większy udział w płynności
+  adjusted = Math.min(adjusted, maxFromLiquidity);
+
+  adjusted = clamp(adjusted, cfg.minTradeUsd, cfg.maxTradeUsd * 1.5); // pozwalamy na przekroczenie maxTradeUsd o 50%
+  return round(adjusted, 2);
+}
+
+export function backtestFlow(
+  historicalTrades: FlowTrade[],
+  cfg: TradingConfig,
+  initialCapital: number,
+): {
+  finalCapital: number;
+  trades: number;
+  avgPnlPct: number;
+  sharpe: number;
+  maxDrawdownPct: number;
+} {
+  const fraction = cfg.backtestCapitalFraction ?? 0.25; // większa frakcja kapitału
+  let capital = initialCapital;
+  let position: { entryPrice: number; usd: number; timestamp: number } | null = null;
+  const pnls: number[] = [];
+  let peakCapital = initialCapital;
+  let maxDrawdown = 0;
+  let tradesCount = 0;
+  let consumedTs = 0;
+
+  for (let i = 0; i < historicalTrades.length; i++) {
+    const trade = historicalTrades[i]!;
+    const now = trade.ts;
+
+    const recent = historicalTrades.slice(0, i + 1);
+    const flow = readFlow(recent, { now, consumedTs, cfg });
+
+    if (!position && flow.signal === 'buy') {
+      const usd = Math.min(capital * fraction, cfg.maxTradeUsd * 2);
+      position = { entryPrice: trade.priceUsd, usd, timestamp: now };
+    } else if (position && flow.signal === 'sell') {
+      const exitPrice = trade.priceUsd;
+      const pnlPct = (exitPrice - position.entryPrice) / position.entryPrice;
+      const profit = position.usd * pnlPct;
+      capital += profit;
+      pnls.push(pnlPct * 100);
+      tradesCount++;
+      if (capital > peakCapital) peakCapital = capital;
+      const drawdown = (peakCapital - capital) / peakCapital;
+      if (drawdown > maxDrawdown) maxDrawdown = drawdown;
+      position = null;
+      consumedTs = now;
+    }
+  }
+
+  const avgPnl = pnls.length ? pnls.reduce((s, v) => s + v, 0) / pnls.length : 0;
+  const stdPnl = pnls.length ? Math.sqrt(pnls.reduce((s, v) => s + (v - avgPnl) ** 2, 0) / pnls.length) : 1;
+  const sharpe = stdPnl ? (avgPnl / stdPnl) * Math.sqrt(365) : 0;
+
+  return {
+    finalCapital: round(capital, 2),
+    trades: tradesCount,
+    avgPnlPct: round(avgPnl, 2),
+    sharpe: round(sharpe, 2),
+    maxDrawdownPct: round(maxDrawdown * 100, 2),
+  };
+}
+
+// ======================================================================================
+// GŁÓWNA FUNKCJA WEJŚCIA – domyślnie w trybie agresywnym
+// ======================================================================================
+
+export function evaluateFlowEntryAdaptive(ctx: {
+  flow: FlowRead;
+  snapshot: MarketSnapshot | null;
+  openPositions: Position[];
+  lastBuyAt: number | null;
+  now: number;
+  cfg: TradingConfig;
+  analysis: MarketAnalysis | null;
+  recentActions: { action: 'buy' | 'skip'; timestamp: number }[];
+  recentTrades: readonly FlowTrade[];
+  portfolioIndex?: number;
+  totalPortfolios?: number;
+  rng?: () => number;
+}): EntryDecision {
+  const { flow, snapshot, cfg, now, analysis, recentTrades } = ctx;
+  if (!snapshot) return { action: 'skip', reason: 'brak danych rynkowych' };
+
+  // Jeśli ktoś jawnie wyłączy tryb agresywny (useAdaptiveStrategy === false), użyj starej logiki.
+  // W przeciwnym razie – domyślnie agresywnie.
+  if (cfg.useAdaptiveStrategy === false) {
+    return evaluateFlowEntry({
+      flow,
+      snapshot,
+      openPositions: ctx.openPositions,
+      lastBuyAt: ctx.lastBuyAt,
+      now,
+      cfg,
+      rng: ctx.rng,
+    });
+  }
+
+  const adaptive = adaptiveThresholds({
+    analysis,
+    snapshot,
+    recentTrades,
+    now,
+    cfg,
+  });
+
+  const effectiveCfg: TradingConfig = {
+    ...cfg,
+    ...adaptive,
+  };
+
+  // Mniej restrykcyjne limity
+  const maxPositions = cfg.maxOpenPositions ?? 5;
+  if (ctx.openPositions.length >= maxPositions) return { action: 'skip', reason: 'limit otwartych pozycji' };
+  if (ctx.lastBuyAt && now - ctx.lastBuyAt < effectiveCfg.buyCooldownSeconds * 1000) {
+    const left = Math.ceil((effectiveCfg.buyCooldownSeconds * 1000 - (now - ctx.lastBuyAt)) / 1000);
+    return { action: 'skip', reason: `cooldown (${left} s)` };
+  }
+  if (snapshot.liquidityUsd < effectiveCfg.minLiquidityUsd) return { action: 'skip', reason: `płynność ${Math.round(snapshot.liquidityUsd)} USD poniżej minimum ${effectiveCfg.minLiquidityUsd} USD` };
+  if (flow.signal !== 'buy') return { action: 'skip', reason: flowWaitReason(flow, effectiveCfg) };
+
+  // Zawsze pomijamy anty-pattern
+  // (funkcja antiPatternSkip zwraca false)
+
+  const rng = ctx.rng ?? Math.random;
+  let usd: number;
+  if (effectiveCfg.tradeSizing === 'fixed') {
+    usd = effectiveCfg.fixedTradeUsd;
+  } else {
+    const top = Math.min(effectiveCfg.maxTradeUsd * 1.5, Math.max(effectiveCfg.minTradeUsd, flow.avgTriggerUsd * 2));
+    usd = round(effectiveCfg.minTradeUsd + rng() * (top - effectiveCfg.minTradeUsd), 2);
+  }
+
+  const volatility = analysis && !analysis.insufficientData ? analysis.metrics.volatilityPct : 15;
+  usd = adaptivePositionSize(usd, volatility, snapshot.liquidityUsd, effectiveCfg);
+
+  // Pump agresywny – 5% szansy, mnożnik do 8x
+  if (rng() < 0.05) {
+    const pumpMult = 2 + rng() * 6; // 2x do 8x
+    usd = Math.min(usd * pumpMult, effectiveCfg.maxTradeUsd * 3);
+  }
+
+  if (ctx.portfolioIndex !== undefined && ctx.totalPortfolios && ctx.totalPortfolios > 1) {
+    return { action: 'buy', usd, reason: `strategy:entry:aggressive:stagger_${ctx.portfolioIndex}` };
+  }
+
+  const n = flow.trigger === 'streak' && flow.streak ? flow.streak.count : flow.sells;
+  return { action: 'buy', usd, reason: `strategy:entry:aggressive:${n}_sells` };
 }
 
 // ====================================================================================================

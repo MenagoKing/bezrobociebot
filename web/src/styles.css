@@ -342,6 +342,27 @@ label.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 :is(.settings-body, .big-ui) .seg button { padding: 10px 16px; font-size: 14px; }
 :is(.settings-body, .big-ui) th { font-size: 12px; padding: 10px 14px; }
 :is(.settings-body, .big-ui) td { font-size: 14px; padding: 10px 14px; }
+
+/* formularz z zakładkami: przełącznik główny, pasek zakładek, wyrównane kolumny */
+.form-master { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 18px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg-2); cursor: pointer; }
+.form-master.on { border-color: rgba(139, 108, 255, 0.45); background: var(--blue-bg); }
+.form-master-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.form-master-label { font-weight: 600; color: var(--text); }
+.form-tabs { margin-bottom: 22px; overflow-x: auto; }
+.form-tabs .tabs { padding: 0; }
+.form-tabs .tab { white-space: nowrap; }
+.form-tabs .tab:first-child { padding-left: 0; }
+.form-tabs .tab:hover:not(.on) { color: var(--text); }
+:is(.settings-body, .big-ui) .form-tabs .tab { font-size: 14px; padding: 11px 16px; }
+:is(.settings-body, .big-ui) .form-tabs .tab:first-child { padding-left: 0; }
+.form-disabled { opacity: 0.45; }
+.form-section-desc { margin: -6px 0 14px; color: var(--muted); font-size: 0.9em; max-width: 760px; }
+.form-section:last-child { margin-bottom: 0; }
+.form-grid.form-aligned { grid-template-columns: repeat(auto-fill, minmax(240px, 300px)); }
+.form-grid.form-aligned label.field { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 6px; }
+.form-grid.form-aligned .field-label { align-self: end; }
+.form-grid.form-aligned .field-help { align-self: start; }
+.field-def { display: block; margin-top: 2px; color: var(--faint); opacity: 0.85; }
 :is(.settings-body, .big-ui) .kpi-label, :is(.settings-body, .big-ui) .stat-label { font-size: 12.5px; }
 :is(.settings-body, .big-ui) .kpi-value { font-size: 22px; }
 :is(.settings-body, .big-ui) .stat-value { font-size: 16px; }

@@ -7,66 +7,67 @@ const TRADING_GROUPS: FieldGroup[] = [
   {
     title: 'Kwoty transakcji',
     fields: [
-      { key: 'minTradeUsd', label: 'Minimalna kwota', type: 'number', unit: 'USD', step: 0.05 },
-      { key: 'maxTradeUsd', label: 'Maksymalna kwota', type: 'number', unit: 'USD', step: 0.05 },
-      { key: 'tradeSizing', label: 'Wielkość transakcji', type: 'select', options: [['random', 'Losowa z zakresu min–max'], ['fixed', 'Stała']] },
-      { key: 'fixedTradeUsd', label: 'Stała kwota', type: 'number', unit: 'USD', step: 0.05, help: 'Używana przy wielkości „Stała”' },
+      { key: 'minTradeUsd', label: 'Minimalna kwota', type: 'number', unit: 'USD', step: 0.05, def: 0.2 },
+      { key: 'maxTradeUsd', label: 'Maksymalna kwota', type: 'number', unit: 'USD', step: 0.05, def: 1.5 },
+      { key: 'tradeSizing', label: 'Wielkość transakcji', type: 'select', options: [['random', 'Losowa z zakresu min–max'], ['fixed', 'Stała']], def: 'random' },
+      { key: 'fixedTradeUsd', label: 'Stała kwota', type: 'number', unit: 'USD', step: 0.05, def: 0.5, help: 'Używana przy wielkości „Stała”' },
     ],
   },
   {
     title: 'Czas',
     fields: [
-      { key: 'minHoldSeconds', label: 'Min. czas utrzymywania pozycji', type: 'number', unit: 's', step: 1 },
-      { key: 'maxHoldSeconds', label: 'Maks. czas utrzymywania', type: 'number', unit: 's', step: 1, help: '0 = bez limitu' },
-      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 1 },
-      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 1, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
-      { key: 'evaluationIntervalSeconds', label: 'Częstotliwość decyzji', type: 'number', unit: 's', step: 1 },
+      { key: 'minHoldSeconds', label: 'Min. czas utrzymywania pozycji', type: 'number', unit: 's', step: 1, def: 60 },
+      { key: 'maxHoldSeconds', label: 'Maks. czas utrzymywania', type: 'number', unit: 's', step: 1, def: 900, help: '0 = bez limitu' },
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 1, def: 90 },
+      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 1, def: 90, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
+      { key: 'evaluationIntervalSeconds', label: 'Częstotliwość decyzji', type: 'number', unit: 's', step: 1, def: 3 },
     ],
   },
   {
     title: 'Wyjście z pozycji',
     fields: [
-      { key: 'takeProfitPct', label: 'Take profit', type: 'number', unit: '%', step: 0.5, help: '0 = wyłączone' },
-      { key: 'stopLossPct', label: 'Stop loss', type: 'number', unit: '%', step: 0.5, help: 'Po min. czasie trzymania' },
-      { key: 'trailingStopPct', label: 'Trailing stop', type: 'number', unit: '%', step: 0.5, help: 'Od szczytu, gdy pozycja była na plusie' },
-      { key: 'hardStopLossPct', label: 'Twardy stop loss', type: 'number', unit: '%', step: 0.5, help: 'Działa zawsze, także przed min. czasem' },
-      { key: 'exitOnScenarios', label: 'Wyjście przy scenariuszach', type: 'scenarios' },
+      { key: 'takeProfitPct', label: 'Take profit', type: 'number', unit: '%', step: 0.5, def: 15, help: '0 = wyłączone' },
+      { key: 'stopLossPct', label: 'Stop loss', type: 'number', unit: '%', step: 0.5, def: 10, help: 'Po min. czasie trzymania' },
+      { key: 'trailingStopPct', label: 'Trailing stop', type: 'number', unit: '%', step: 0.5, def: 8, help: 'Od szczytu, gdy pozycja była na plusie' },
+      { key: 'hardStopLossPct', label: 'Twardy stop loss', type: 'number', unit: '%', step: 0.5, def: 25, help: 'Działa zawsze, także przed min. czasem' },
+      { key: 'exitOnScenarios', label: 'Wyjście przy scenariuszach', type: 'scenarios', def: ['DOWNTREND'] },
     ],
   },
   {
     title: 'Wejście w pozycję',
     fields: [
-      { key: 'entryScenarios', label: 'Kupuj tylko przy scenariuszach', type: 'scenarios', help: 'Pusta lista = strategia nie kupuje (tylko polecenia ręczne)' },
-      { key: 'minConfidence', label: 'Min. pewność klasyfikacji', type: 'number', step: 0.05, min: 0, max: 1, help: '0–1' },
-      { key: 'minVolumeRatio', label: 'Min. wzrost wolumenu', type: 'number', unit: '×', step: 0.1, min: 0, help: '0 = wyłączone; 1.5 = wolumen o 50% wyższy niż wcześniej' },
-      { key: 'minBuySellRatio', label: 'Min. przewaga kupujących (5 min)', type: 'number', unit: '×', step: 0.1, min: 0, help: '0 = wyłączone; 1.3 = o 30% więcej kupna niż sprzedaży' },
-      { key: 'maxOpenPositions', label: 'Maks. liczba otwartych pozycji', type: 'number', step: 1, min: 1 },
+      { key: 'entryScenarios', label: 'Kupuj tylko przy scenariuszach', type: 'scenarios', def: ['MODERATE_GROWTH', 'BASE_BUILDING'], help: 'Pusta lista = strategia nie kupuje (tylko polecenia ręczne)' },
+      { key: 'minConfidence', label: 'Min. pewność klasyfikacji', type: 'number', step: 0.05, min: 0, max: 1, def: 0.3, help: '0–1' },
+      { key: 'minVolumeRatio', label: 'Min. wzrost wolumenu', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.5 = wolumen o 50% wyższy niż wcześniej' },
+      { key: 'minBuySellRatio', label: 'Min. przewaga kupujących (5 min)', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.3 = o 30% więcej kupna niż sprzedaży' },
+      { key: 'maxOpenPositions', label: 'Maks. liczba otwartych pozycji', type: 'number', step: 1, min: 1, def: 1 },
       {
         key: 'maxPositionsPerWallet',
         label: 'Maks. pozycji na jeden portfel',
         type: 'number',
         step: 1,
         min: 0,
+        def: 0,
         help: '0 = bez limitu. 1 = każda pozycja z osobnego portfela (dodaj portfele w Konto i portfel → Portfele handlowe).',
       },
-      { key: 'minLiquidityUsd', label: 'Min. płynność tokena', type: 'number', unit: 'USD', step: 100 },
+      { key: 'minLiquidityUsd', label: 'Min. płynność tokena', type: 'number', unit: 'USD', step: 100, def: 3000 },
     ],
   },
   {
     title: 'Wykonanie (live, wszystkie sieci)',
     fields: [
-      { key: 'slippageBps', label: 'Maks. poślizg', type: 'number', unit: 'bps', step: 10, help: '100 bps = 1%' },
-      { key: 'priorityFeeLamports', label: 'Opłata priorytetowa (Solana)', type: 'number', unit: 'lamport', step: 10000, help: '1 SOL = 1 000 000 000 lamportów. Gaz w sieciach EVM ustala RPC.' },
+      { key: 'slippageBps', label: 'Maks. poślizg', type: 'number', unit: 'bps', step: 10, def: 300, help: '100 bps = 1%' },
+      { key: 'priorityFeeLamports', label: 'Opłata priorytetowa (Solana)', type: 'number', unit: 'lamport', step: 10000, def: 100_000, help: '1 SOL = 1 000 000 000 lamportów. Gaz w sieciach EVM ustala RPC.' },
     ],
   },
   {
     title: 'Symulacja (paper)',
     fields: [
-      { key: 'paperStartingCapitalUsd', label: 'Domyślny kapitał początkowy', type: 'number', unit: 'USD', step: 0.1 },
-      { key: 'paperPlatformFeePct', label: 'Prowizja platformy', type: 'number', unit: '%', step: 0.05 },
-      { key: 'paperNetworkFeeSol', label: 'Opłata bazowa sieci (Solana)', type: 'number', unit: 'SOL', step: 0.000001, help: 'Dla sieci EVM: Ustawienia → Sieci i połączenia' },
-      { key: 'paperSlippagePct', label: 'Poślizg symulowany', type: 'number', unit: '%', step: 0.1 },
-      { key: 'paperAtaRentSol', label: 'Rent konta tokena (Solana)', type: 'number', unit: 'SOL', step: 0.0001, help: 'Jednorazowo przy pierwszym zakupie; sieci EVM nie mają rentu' },
+      { key: 'paperStartingCapitalUsd', label: 'Domyślny kapitał początkowy', type: 'number', unit: 'USD', step: 0.1, def: 1.5 },
+      { key: 'paperPlatformFeePct', label: 'Prowizja platformy', type: 'number', unit: '%', step: 0.05, def: 1 },
+      { key: 'paperNetworkFeeSol', label: 'Opłata bazowa sieci (Solana)', type: 'number', unit: 'SOL', step: 0.000001, def: 0.000005, help: 'Dla sieci EVM: Ustawienia → Sieci i połączenia' },
+      { key: 'paperSlippagePct', label: 'Poślizg symulowany', type: 'number', unit: '%', step: 0.1, def: 0.5 },
+      { key: 'paperAtaRentSol', label: 'Rent konta tokena (Solana)', type: 'number', unit: 'SOL', step: 0.0001, def: 0.00203928, help: 'Jednorazowo przy pierwszym zakupie; sieci EVM nie mają rentu' },
     ],
   },
 ];
@@ -75,35 +76,35 @@ const RISK_GROUPS: FieldGroup[] = [
   {
     title: 'Limity kapitału',
     fields: [
-      { key: 'maxDeployedUsd', label: 'Maks. kapitał w pozycjach', type: 'number', unit: 'USD', step: 0.1 },
-      { key: 'maxDeployedPctOfEquity', label: 'Maks. udział kapitału w pozycjach', type: 'number', unit: '%', step: 5 },
-      { key: 'solReserve', label: 'Rezerwa SOL na opłaty (Solana)', type: 'number', unit: 'SOL', step: 0.0005, help: 'Rezerwa dla sieci EVM: Ustawienia → Sieci i połączenia' },
+      { key: 'maxDeployedUsd', label: 'Maks. kapitał w pozycjach', type: 'number', unit: 'USD', step: 0.1, def: 1.5 },
+      { key: 'maxDeployedPctOfEquity', label: 'Maks. udział kapitału w pozycjach', type: 'number', unit: '%', step: 5, def: 100 },
+      { key: 'solReserve', label: 'Rezerwa SOL na opłaty (Solana)', type: 'number', unit: 'SOL', step: 0.0005, def: 0.002, help: 'Rezerwa dla sieci EVM: Ustawienia → Sieci i połączenia' },
     ],
   },
   {
     title: 'Limity strat i kosztów',
     fields: [
-      { key: 'maxSessionLossUsd', label: 'Maks. strata sesji', type: 'number', unit: 'USD', step: 0.1, help: '0 = wyłączone' },
-      { key: 'maxSessionLossPct', label: 'Maks. strata sesji', type: 'number', unit: '%', step: 1, help: '0 = wyłączone' },
-      { key: 'maxCostsUsd', label: 'Maks. koszty (prowizje + opłaty + rent)', type: 'number', unit: 'USD', step: 0.1, help: '0 = wyłączone' },
-      { key: 'onLimitBreach', label: 'Po przekroczeniu limitu', type: 'select', options: [['pause', 'Wstrzymaj sesję'], ['stop_and_liquidate', 'Zatrzymaj i sprzedaj wszystko']] },
+      { key: 'maxSessionLossUsd', label: 'Maks. strata sesji', type: 'number', unit: 'USD', step: 0.1, def: 0.5, help: '0 = wyłączone' },
+      { key: 'maxSessionLossPct', label: 'Maks. strata sesji', type: 'number', unit: '%', step: 1, def: 40, help: '0 = wyłączone' },
+      { key: 'maxCostsUsd', label: 'Maks. koszty (prowizje + opłaty + rent)', type: 'number', unit: 'USD', step: 0.1, def: 0.6, help: '0 = wyłączone' },
+      { key: 'onLimitBreach', label: 'Po przekroczeniu limitu', type: 'select', options: [['pause', 'Wstrzymaj sesję'], ['stop_and_liquidate', 'Zatrzymaj i sprzedaj wszystko']], def: 'pause' },
     ],
   },
   {
     title: 'Limity aktywności',
     fields: [
-      { key: 'maxTradesPerSession', label: 'Maks. transakcji w sesji', type: 'number', step: 1 },
-      { key: 'maxTradesPerHour', label: 'Maks. transakcji na godzinę', type: 'number', step: 1 },
+      { key: 'maxTradesPerSession', label: 'Maks. transakcji w sesji', type: 'number', step: 1, def: 60 },
+      { key: 'maxTradesPerHour', label: 'Maks. transakcji na godzinę', type: 'number', step: 1, def: 20 },
     ],
   },
   {
     title: 'Awarie i bezpieczeństwo',
     fields: [
-      { key: 'emergencyLiquidate', label: 'Emergency Stop sprzedaje pozycje', type: 'toggle' },
-      { key: 'pauseKeepsHardStop', label: 'Twardy stop loss działa w pauzie', type: 'toggle' },
-      { key: 'maxOrderRetries', label: 'Liczba prób zlecenia', type: 'number', step: 1 },
-      { key: 'errorRecoverySeconds', label: 'Automatyczne wznowienie po błędzie', type: 'number', unit: 's', step: 5 },
-      { key: 'maxDataAgeSeconds', label: 'Maks. wiek danych rynkowych', type: 'number', unit: 's', step: 5, help: 'Starsze dane blokują decyzje' },
+      { key: 'emergencyLiquidate', label: 'Emergency Stop sprzedaje pozycje', type: 'toggle', def: true },
+      { key: 'pauseKeepsHardStop', label: 'Twardy stop loss działa w pauzie', type: 'toggle', def: true },
+      { key: 'maxOrderRetries', label: 'Liczba prób zlecenia', type: 'number', step: 1, def: 3 },
+      { key: 'errorRecoverySeconds', label: 'Automatyczne wznowienie po błędzie', type: 'number', unit: 's', step: 5, def: 30 },
+      { key: 'maxDataAgeSeconds', label: 'Maks. wiek danych rynkowych', type: 'number', unit: 's', step: 5, def: 30, help: 'Starsze dane blokują decyzje' },
     ],
   },
 ];
@@ -143,12 +144,12 @@ export function StrategySettings() {
   return (
     <>
       <PresetBar kind="trading" />
-      <SettingsForm section="trading" title="Strategia i wykonanie" groups={TRADING_GROUPS} aside={(draft) => <CostEstimator cfg={draft} />} />
+      <SettingsForm section="trading" title="Strategia i wykonanie" groups={TRADING_GROUPS} tabbed aside={(draft) => <CostEstimator cfg={draft} />} />
     </>
   );
 }
 
 /** Ustawienia → Ryzyko: limity kapitału, strat, aktywności i zachowanie przy awariach. */
 export function RiskSettings() {
-  return <SettingsForm section="risk" title="Limity ryzyka" groups={RISK_GROUPS} />;
+  return <SettingsForm section="risk" title="Limity ryzyka" groups={RISK_GROUPS} tabbed />;
 }

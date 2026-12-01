@@ -158,7 +158,7 @@ test('dynamiczne TP/SL: rosną ze zmiennością, TP zawsze pokrywa koszt wyjści
   const wild = dynamicLevels({ analysis: analysis(4), trades: [], now, cfg, timeframeSec: 60, costSol: 0.005 });
   assert.ok(wild.takeProfitPct > calm.takeProfitPct);
   assert.ok(wild.stopLossPct > calm.stopLossPct);
-  assert.ok(calm.takeProfitPct >= calm.exitCostPct + 1.5);
+  assert.ok(calm.takeProfitPct >= calm.exitCostPct + 0.5);
   assert.ok(wild.stopLossPct < cfg.hardStopLossPct);
   // bez analizy świec: zmienność z rozrzutu cen ostatnich transakcji
   const prices = [1, 1.04, 0.97, 1.02, 1.08].map((p, i) => trade('buy', 2, 10 + i, { priceUsd: p * 0.0001 }));

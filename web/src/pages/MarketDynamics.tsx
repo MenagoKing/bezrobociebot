@@ -10,30 +10,30 @@ const ANALYSIS_GROUPS: FieldGroup[] = [
   {
     title: 'Okno analizy',
     fields: [
-      { key: 'timeframeSec', label: 'Interwał świecy', type: 'select', options: [['60', '1 min'], ['300', '5 min'], ['900', '15 min'], ['3600', '1 h']] },
-      { key: 'lookbackCandles', label: 'Liczba świec w oknie', type: 'number', step: 1 },
-      { key: 'momentumBars', label: 'Świece dla momentum', type: 'number', step: 1 },
-      { key: 'minSamples', label: 'Min. świec do klasyfikacji', type: 'number', step: 1 },
+      { key: 'timeframeSec', label: 'Interwał świecy', type: 'select', options: [['60', '1 min'], ['300', '5 min'], ['900', '15 min'], ['3600', '1 h']], def: 60 },
+      { key: 'lookbackCandles', label: 'Liczba świec w oknie', type: 'number', step: 1, def: 30 },
+      { key: 'momentumBars', label: 'Świece dla momentum', type: 'number', step: 1, def: 5 },
+      { key: 'minSamples', label: 'Min. świec do klasyfikacji', type: 'number', step: 1, def: 10 },
     ],
   },
   {
     title: 'Progi trendu (% na świecę)',
     fields: [
-      { key: 'aggressiveSlopePct', label: 'Aggressive Growth: nachylenie ≥', type: 'number', unit: '%', step: 0.05 },
-      { key: 'aggressiveMomentumPct', label: 'Aggressive Growth: momentum ≥', type: 'number', unit: '%', step: 0.5 },
-      { key: 'moderateSlopePct', label: 'Moderate Growth: nachylenie ≥', type: 'number', unit: '%', step: 0.05 },
-      { key: 'downSlopePct', label: 'Downtrend: nachylenie ≤ −', type: 'number', unit: '%', step: 0.05 },
-      { key: 'flatSlopePct', label: 'Trend płaski: |nachylenie| <', type: 'number', unit: '%', step: 0.01 },
+      { key: 'aggressiveSlopePct', label: 'Aggressive Growth: nachylenie ≥', type: 'number', unit: '%', step: 0.05, def: 1.0 },
+      { key: 'aggressiveMomentumPct', label: 'Aggressive Growth: momentum ≥', type: 'number', unit: '%', step: 0.5, def: 5 },
+      { key: 'moderateSlopePct', label: 'Moderate Growth: nachylenie ≥', type: 'number', unit: '%', step: 0.05, def: 0.25 },
+      { key: 'downSlopePct', label: 'Downtrend: nachylenie ≤ −', type: 'number', unit: '%', step: 0.05, def: 0.25 },
+      { key: 'flatSlopePct', label: 'Trend płaski: |nachylenie| <', type: 'number', unit: '%', step: 0.01, def: 0.15 },
     ],
   },
   {
     title: 'Progi zmienności i konsolidacji',
     fields: [
-      { key: 'volatileGrowthVolPct', label: 'Volatile Growth: zmienność ≥', type: 'number', unit: '%', step: 0.1 },
-      { key: 'highVolPct', label: 'High Volatility: zmienność ≥', type: 'number', unit: '%', step: 0.1 },
-      { key: 'stableMaxVolPct', label: 'Stable Market: zmienność ≤', type: 'number', unit: '%', step: 0.1 },
-      { key: 'baseMaxAmplitudePct', label: 'Base Building: amplituda ≤', type: 'number', unit: '%', step: 0.5 },
-      { key: 'baseMinVolumeRatio', label: 'Base Building: trend wolumenu ≥', type: 'number', unit: '×', step: 0.05 },
+      { key: 'volatileGrowthVolPct', label: 'Volatile Growth: zmienność ≥', type: 'number', unit: '%', step: 0.1, def: 3 },
+      { key: 'highVolPct', label: 'High Volatility: zmienność ≥', type: 'number', unit: '%', step: 0.1, def: 4 },
+      { key: 'stableMaxVolPct', label: 'Stable Market: zmienność ≤', type: 'number', unit: '%', step: 0.1, def: 1.0 },
+      { key: 'baseMaxAmplitudePct', label: 'Base Building: amplituda ≤', type: 'number', unit: '%', step: 0.5, def: 12 },
+      { key: 'baseMinVolumeRatio', label: 'Base Building: trend wolumenu ≥', type: 'number', unit: '×', step: 0.05, def: 0.8 },
     ],
   },
 ];
@@ -100,7 +100,7 @@ export function MarketDynamics() {
         </Panel>
       )}
       <PresetBar kind="analysis" />
-      <SettingsForm section="analysis" title="Konfiguracja analizy" groups={ANALYSIS_GROUPS} />
+      <SettingsForm section="analysis" title="Konfiguracja analizy" groups={ANALYSIS_GROUPS} tabbed />
     </>
   );
 }

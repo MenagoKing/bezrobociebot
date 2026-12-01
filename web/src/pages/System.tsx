@@ -13,25 +13,25 @@ const SYSTEM_GROUPS: FieldGroup[] = [
   {
     title: 'Częstotliwości',
     fields: [
-      { key: 'marketPollMs', label: 'Odświeżanie ceny', type: 'number', unit: 'ms', step: 500 },
-      { key: 'candleRefreshSec', label: 'Odświeżanie świec', type: 'number', unit: 's', step: 5 },
-      { key: 'walletPollSec', label: 'Odświeżanie portfela', type: 'number', unit: 's', step: 5 },
-      { key: 'equitySnapshotSec', label: 'Migawki kapitału', type: 'number', unit: 's', step: 5 },
+      { key: 'marketPollMs', label: 'Odświeżanie ceny', type: 'number', unit: 'ms', step: 500, def: 3000 },
+      { key: 'candleRefreshSec', label: 'Odświeżanie świec', type: 'number', unit: 's', step: 5, def: 20 },
+      { key: 'walletPollSec', label: 'Odświeżanie portfela', type: 'number', unit: 's', step: 5, def: 30 },
+      { key: 'equitySnapshotSec', label: 'Migawki kapitału', type: 'number', unit: 's', step: 5, def: 15 },
     ],
   },
   {
     title: 'Połączenia',
     fields: [
-      { key: 'rpcUrl', label: 'Publiczny RPC Solany', type: 'text', help: 'Prywatny URL (z kluczem API) ustawisz w panelu „Prywatny RPC Solany” poniżej' },
-      { key: 'jupiterBaseUrl', label: 'Jupiter Swap API', type: 'text' },
+      { key: 'rpcUrl', label: 'Publiczny RPC Solany', type: 'text', def: 'https://api.mainnet-beta.solana.com', help: 'Prywatny URL (z kluczem API) ustawisz w panelu „Prywatny RPC Solany” poniżej' },
+      { key: 'jupiterBaseUrl', label: 'Jupiter Swap API', type: 'text', def: 'https://lite-api.jup.ag/swap/v1' },
     ],
   },
   {
     title: 'Odporność i kopie',
     fields: [
-      { key: 'resumeAfterRestart', label: 'Wznawiaj sesję po restarcie', type: 'toggle', help: 'Wyłączone: sesja wraca jako wstrzymana' },
-      { key: 'backupIntervalHours', label: 'Kopia zapasowa co', type: 'number', unit: 'h', step: 1, help: '0 = tylko ręcznie' },
-      { key: 'backupKeep', label: 'Liczba przechowywanych kopii', type: 'number', step: 1 },
+      { key: 'resumeAfterRestart', label: 'Wznawiaj sesję po restarcie', type: 'toggle', def: false, help: 'Wyłączone: sesja wraca jako wstrzymana' },
+      { key: 'backupIntervalHours', label: 'Kopia zapasowa co', type: 'number', unit: 'h', step: 1, def: 6, help: '0 = tylko ręcznie' },
+      { key: 'backupKeep', label: 'Liczba przechowywanych kopii', type: 'number', step: 1, def: 20 },
     ],
   },
 ];
@@ -129,7 +129,7 @@ function PrivateRpcPanel() {
 export function SystemConnections() {
   return (
     <>
-      <SettingsForm section="system" title="Połączenia, odświeżanie i kopie zapasowe" groups={SYSTEM_GROUPS} />
+      <SettingsForm section="system" title="Połączenia, odświeżanie i kopie zapasowe" groups={SYSTEM_GROUPS} tabbed />
       <PrivateRpcPanel />
       <EvmChainsPanel />
     </>

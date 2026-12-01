@@ -2,18 +2,28 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { SCENARIOS, SCENARIO_LABELS, type AppSettings, type Preset, type Scenario, type SettingsSection } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
-import { ActionButton, Panel, Toggle } from './ui.tsx';
+import { ActionButton, Panel, Tabs, Toggle } from './ui.tsx';
 
 export type Field =
-  | { key: string; label: string; type: 'number'; unit?: string; step?: number; min?: number; max?: number; help?: string }
-  | { key: string; label: string; type: 'select'; options: [string, string][]; help?: string }
-  | { key: string; label: string; type: 'toggle'; help?: string }
-  | { key: string; label: string; type: 'text'; help?: string }
-  | { key: string; label: string; type: 'scenarios'; help?: string };
+  | { key: string; label: string; type: 'number'; unit?: string; step?: number; min?: number; max?: number; help?: string; def?: number }
+  | { key: string; label: string; type: 'select'; options: [string, string][]; help?: string; def?: string | number }
+  | { key: string; label: string; type: 'toggle'; help?: string; def?: boolean }
+  | { key: string; label: string; type: 'text'; help?: string; def?: string }
+  | { key: string; label: string; type: 'scenarios'; help?: string; def?: Scenario[] };
 
 export interface FieldGroup {
   title: string;
+  /** Zakładka, w której grupa się pojawia (w trybie `tabbed`); domyślnie = title. */
+  tab?: string;
+  desc?: string;
   fields: Field[];
+}
+
+function formatDefault(f: Field): string | null {
+  if (f.def === undefined) return null;
+  if (f.type === 'toggle') return f.def ? 'włączone' : 'wyłączone';
+  if (f.type === 'number') return `${f.def.toLocaleString('pl-PL')}${f.unit ? ` ${f.unit}` : ''}`;
+  return String(f.def);
 }
 
 type Draft = Record<string, unknown>;
@@ -79,11 +89,22 @@ export function SettingsForm<K extends SettingsSection>(props: {
   groups: FieldGroup[];
   aside?: (draft: AppSettings[K]) => ReactNode;
   actions?: ReactNode;
+  /** Pokaż grupy jako zakładki (jedna widoczna naraz) zamiast wszystkich sekcji pod sobą. */
+  tabbed?: boolean;
+  /** Główny przełącznik nad zakładkami; gdy wyłączony, pola poniżej są wyszarzone. */
+  master?: Extract<Field, { type: 'toggle' }>;
 }) {
   const stored = useStore((s) => s.settings?.[props.section]);
   const [draft, setDraft] = useState<Draft>(() => ({ ...(stored as unknown as Draft) }));
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const tabOf = (g: FieldGroup) => g.tab ?? g.title;
+  const tabs = [...new Set(props.groups.map(tabOf))];
+  const [activeTab, setActiveTab] = useState<string>(tabs[0] ?? '');
+  const allFields = [...(props.master ? [props.master] : []), ...props.groups.flatMap((g) => g.fields)];
+  // gdy każde pole zna swoją wartość domyślną, „Domyślne” przywraca tylko te pola (w szkicu), a nie całą sekcję na serwerze
+  const localDefaults = allFields.every((f) => f.def !== undefined);
+  const masterOff = props.master ? !draft[props.master.key] : false;
 
   useEffect(() => {
     if (!dirty && stored) setDraft({ ...(stored as unknown as Draft) });
@@ -118,9 +139,22 @@ export function SettingsForm<K extends SettingsSection>(props: {
               Odrzuć zmiany
             </button>
           )}
-          <ActionButton className="btn-sm" onClick={() => api.post(`/api/settings/${props.section}/reset`).then(() => setDirty(false))} success="Przywrócono domyślne">
-            Domyślne
-          </ActionButton>
+          {localDefaults ? (
+            <button
+              className="btn btn-sm"
+              title="Wstawia wartości domyślne tylko w tym panelu — zatwierdź przyciskiem Zapisz"
+              onClick={() => {
+                setDraft((d) => ({ ...d, ...Object.fromEntries(allFields.map((f) => [f.key, f.def])) }));
+                setDirty(true);
+              }}
+            >
+              Domyślne
+            </button>
+          ) : (
+            <ActionButton className="btn-sm" onClick={() => api.post(`/api/settings/${props.section}/reset`).then(() => setDirty(false))} success="Przywrócono domyślne">
+              Domyślne
+            </ActionButton>
+          )}
           <ActionButton className="btn-primary btn-sm" disabled={!dirty} onClick={save}>
             Zapisz
           </ActionButton>
@@ -130,20 +164,47 @@ export function SettingsForm<K extends SettingsSection>(props: {
       {error && <div className="err-box" style={{ marginBottom: 12 }}>{error}</div>}
       <div className={props.aside ? 'grid g-main' : ''}>
         <div>
-          {props.groups.map((g) => (
-            <div className="form-section" key={g.title}>
-              <h4>{g.title}</h4>
-              <div className="form-grid">
-                {g.fields.map((f) => (
-                  <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
-                    <span className="field-label">{f.label}</span>
-                    <FieldInput field={f} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
-                    {f.help && <span className="field-help">{f.help}</span>}
-                  </label>
-                ))}
-              </div>
+          {props.master && (
+            <label className={`form-master ${masterOff ? '' : 'on'}`}>
+              <FieldInput field={props.master} value={draft[props.master.key]} onChange={(v) => set(props.master!.key, v)} />
+              <span className="form-master-text">
+                <span className="form-master-label">{props.master.label}</span>
+                {props.master.help && <span className="field-help">{props.master.help}</span>}
+              </span>
+            </label>
+          )}
+          {props.tabbed && (
+            <div className="form-tabs">
+              <Tabs tabs={tabs.map((t) => [t, t] as [string, ReactNode])} value={activeTab} onChange={setActiveTab} />
             </div>
-          ))}
+          )}
+          <div className={masterOff ? 'form-disabled' : ''}>
+            {props.groups
+              .filter((g) => !props.tabbed || tabOf(g) === activeTab)
+              .map((g) => (
+                <div className="form-section" key={g.title}>
+                  {(!props.tabbed || g.tab) && <h4>{g.title}</h4>}
+                  {g.desc && <p className="form-section-desc">{g.desc}</p>}
+                  <div className={`form-grid ${props.tabbed ? 'form-aligned' : ''}`}>
+                    {g.fields.map((f) => {
+                      const def = formatDefault(f);
+                      return (
+                        <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
+                          <span className="field-label">{f.label}</span>
+                          <FieldInput field={f} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
+                          {(f.help || def) && (
+                            <span className="field-help">
+                              {f.help}
+                              {def && <span className="field-def">Domyślnie: {def}</span>}
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+          </div>
         </div>
         {props.aside && <div>{props.aside(draft as unknown as AppSettings[K])}</div>}
       </div>
