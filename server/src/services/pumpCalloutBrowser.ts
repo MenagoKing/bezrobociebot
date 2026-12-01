@@ -90,18 +90,28 @@ async function waitVisible(page: Page, selector: string, ms: number): Promise<El
   return null;
 }
 
-async function clickButtonWithText(page: Page, labels: string[]): Promise<boolean> {
+async function findButtonWithText(page: Page, labels: string[]): Promise<ElementHandle | null> {
   for (const label of labels) {
     const elements = await page.$$('button, a, [role="button"], [role="menuitem"]');
     for (const el of elements) {
       const text = await el.evaluate((node) => node.textContent?.trim() || '');
-      if (text === label) {
-        await el.click();
-        return true;
-      }
+      if (text === label) return el;
     }
   }
-  return false;
+  return null;
+}
+
+/** Klika pierwszy pasujący przycisk — tylko dla akcji zainicjowanych wprost przez użytkownika (patrz `readLogin`). */
+async function clickButtonWithText(page: Page, labels: string[]): Promise<boolean> {
+  const el = await findButtonWithText(page, labels);
+  if (!el) return false;
+  await el.click();
+  return true;
+}
+
+/** Samo sprawdzenie, czy przycisk jest widoczny — bez klikania (bezpieczne do cyklicznego odpytywania w tle). */
+async function hasButtonWithText(page: Page, labels: string[]): Promise<boolean> {
+  return (await findButtonWithText(page, labels)) !== null;
 }
 
 async function acceptCookiesIfPresent(page: Page): Promise<void> {
@@ -176,17 +186,28 @@ export class PumpCalloutBrowser {
     return { browser, page };
   }
 
-  private async readLogin(page: Page): Promise<PumpLoginStatus> {
+  /**
+   * `interactive=true` (przycisk „Zaloguj”, jawna akcja użytkownika): klika „Agree”/„Sign in”, żeby
+   * ruszyć proces logowania. `interactive=false` (cykliczne odpytywanie w tle co kilka sekund): TYLKO
+   * czyta stan, nigdy nie klika — klikanie „Sign in” przy każdym pollu otwierałoby za każdym razem nowe
+   * okienko logowania Google, zamykając to, w którym użytkownik akurat się loguje.
+   */
+  private async readLogin(page: Page, interactive: boolean): Promise<PumpLoginStatus> {
     const status = (state: PumpLoginState, account: string | null = null): PumpLoginStatus => ({ state, account, message: LOGIN_MESSAGES[state] });
-    const end = Date.now() + 12_000;
+    const end = Date.now() + (interactive ? 12_000 : 3_000);
     while (Date.now() < end) {
       const title = await page.title().catch(() => '');
       if (/just a moment|cierpliwo|attention required/i.test(title) || (await page.$('#challenge-form, #challenge-running, iframe[src*="challenges.cloudflare.com"]'))) {
         return status('verification');
       }
-      await acceptCookiesIfPresent(page);
-      if (await clickButtonWithText(page, TERMS_LABELS)) return status('terms');
-      if (await clickButtonWithText(page, SIGN_IN_LABELS)) return status('logged_out');
+      if (interactive) {
+        await acceptCookiesIfPresent(page);
+        if (await clickButtonWithText(page, TERMS_LABELS)) return status('terms');
+        if (await clickButtonWithText(page, SIGN_IN_LABELS)) return status('logged_out');
+      } else {
+        if (await hasButtonWithText(page, TERMS_LABELS)) return status('terms');
+        if (await hasButtonWithText(page, SIGN_IN_LABELS)) return status('logged_out');
+      }
       const profile = await page.$('a[href^="/profile/"]');
       if (profile) {
         const href = await profile.evaluate((el) => el.getAttribute('href') || '');
@@ -199,7 +220,7 @@ export class PumpCalloutBrowser {
     return status('unknown');
   }
 
-  async checkLogin(): Promise<PumpLoginStatus> {
+  private async runCheck(interactive: boolean): Promise<PumpLoginStatus> {
     if (this.busy) return this.lastLogin ?? { state: 'unknown', account: null, message: 'Okno pump.fun jest właśnie zajęte — poczekaj chwilę.' };
     this.busy = true;
     try {
@@ -209,21 +230,27 @@ export class PumpCalloutBrowser {
         await page.goto('https://pump.fun/', { waitUntil: 'networkidle2' });
         await acceptCookiesIfPresent(page);
       }
-      this.lastLogin = await this.readLogin(page);
+      this.lastLogin = await this.readLogin(page, interactive);
       return this.lastLogin;
     } finally {
       this.busy = false;
     }
   }
 
+  /** Jawna akcja użytkownika (przycisk „Zaloguj”) — może klikać Terms/Sign in, żeby ruszyć logowanie. */
+  async checkLogin(): Promise<PumpLoginStatus> {
+    return this.runCheck(true);
+  }
+
   async loginStatusIfOpen(): Promise<PumpLoginStatus> {
     // Uwaga: nie wolno tu wołać alive() — jego page.title() nie jest chronione flagą `busy`,
     // wiec dwa odpytania nachodzace na siebie w czasie (np. odswiezenie listy botow i cykliczny
-    // poll) moga trafic w sam srodek nawigacji w checkLogin()/open() i zamkniec okno w polowie akcji.
-    // checkLogin() samo ustawia `busy` synchronicznie przed pierwszym await, wiec jest bezpieczne.
+    // poll) moga trafic w sam srodek nawigacji w runCheck()/open() i zamkniec okno w polowie akcji.
+    // runCheck() samo ustawia `busy` synchronicznie przed pierwszym await, wiec jest bezpieczne.
     if (this.busy) return this.lastLogin ?? { state: 'unknown', account: null, message: 'Okno pump.fun jest właśnie zajęte — poczekaj chwilę.' };
     if (!this.browser) return (this.lastLogin = { state: 'closed', account: null, message: LOGIN_MESSAGES.closed });
-    return this.checkLogin();
+    // interactive=false: cykliczny poll z panelu tylko czyta stan, nigdy nie klika Sign in.
+    return this.runCheck(false);
   }
 
   async open(args: { text: string; tokenAddress: string | null; isSolana: boolean }): Promise<CalloutOpenResult> {
@@ -235,7 +262,7 @@ export class PumpCalloutBrowser {
       await page.goto(url, { waitUntil: 'networkidle2' });
       await acceptCookiesIfPresent(page);
 
-      const login = await this.readLogin(page);
+      const login = await this.readLogin(page, true);
       this.lastLogin = login;
       if (login.state !== 'logged_in') return { status: 'login_required', message: login.message };
 
