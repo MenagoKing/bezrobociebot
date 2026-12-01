@@ -529,7 +529,7 @@ function WalletsPanel({
               const [roleLabel, roleTone] = ROLE_BADGE[r.role];
               const isBot = r.role === 'active' || r.role === 'reserve';
               const loginState = loginMap.get(r.address)?.status.state;
-              const needsLogin = isBot && loginState !== 'logged_in' && loginState !== 'closed' && loginState !== 'verification';
+              const needsLogin = isBot && loginState !== 'logged_in' && loginState !== 'verification';
               return (
                 <div key={r.key} className={`co-w-row${r.role === 'active' ? ' bot-active' : ''}`}>
                   <div className="co-w-id">
