@@ -217,9 +217,12 @@ export class PumpCalloutBrowser {
   }
 
   async loginStatusIfOpen(): Promise<PumpLoginStatus> {
-    // w trakcie checkLogin()/open() strona nawiguje — page.title() z alive() koliduje z tym i potrafi zamknąć okno w połowie akcji
+    // Uwaga: nie wolno tu wołać alive() — jego page.title() nie jest chronione flagą `busy`,
+    // wiec dwa odpytania nachodzace na siebie w czasie (np. odswiezenie listy botow i cykliczny
+    // poll) moga trafic w sam srodek nawigacji w checkLogin()/open() i zamkniec okno w polowie akcji.
+    // checkLogin() samo ustawia `busy` synchronicznie przed pierwszym await, wiec jest bezpieczne.
     if (this.busy) return this.lastLogin ?? { state: 'unknown', account: null, message: 'Okno pump.fun jest właśnie zajęte — poczekaj chwilę.' };
-    if (!(await this.alive())) return (this.lastLogin = { state: 'closed', account: null, message: LOGIN_MESSAGES.closed });
+    if (!this.browser) return (this.lastLogin = { state: 'closed', account: null, message: LOGIN_MESSAGES.closed });
     return this.checkLogin();
   }
 
