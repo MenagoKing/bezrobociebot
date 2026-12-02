@@ -25,5 +25,8 @@
     "puppeteer": "^25.19.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2"
+  },
+  "allowScripts": {
+    "puppeteer@25.19.0": true
   }
 }

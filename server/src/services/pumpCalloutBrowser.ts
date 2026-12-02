@@ -30,7 +30,7 @@ function findSystemChrome(): string | undefined {
   ];
   return candidates.find((p) => p && fs.existsSync(p));
 }
-const SYSTEM_CHROME = findSystemChrome();
+const SYSTEM_CHROME = process.env.CHROME_PATH || findSystemChrome();
 
 // ---------------------------------------------------------------------------
 //  Typy i stałe
@@ -152,23 +152,29 @@ export class PumpCalloutBrowser {
     let browser: Browser;
     try {
       // launch przez `any`, bo typy puppeteer-extra nie zawierają launch
-      browser = await puppeteerAny.launch({
-        headless: false,
-        userDataDir: this.profileDir,
-        ...(SYSTEM_CHROME ? { executablePath: SYSTEM_CHROME } : {}),
-        args: [
-          '--window-size=1280,900',
-          '--no-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-blink-features=AutomationControlled',
-          '--disable-infobars',
-          '--disable-extensions',
-          '--disable-gpu',
-          '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        ],
-        ignoreDefaultArgs: ['--enable-automation'],
-        defaultViewport: null,
-      });
+    browser = await puppeteerAny.launch({
+      headless: 'new',                     // ← this is the real headless, not the old detectable one
+      userDataDir: this.profileDir,        // uses the profile you just authenticated
+      ...(SYSTEM_CHROME ? { executablePath: SYSTEM_CHROME } : {}),
+      args: [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-infobars',
+        '--disable-extensions',
+        '--disable-gpu',
+        '--window-size=1280,900',
+        '--disable-setuid-sandbox',
+        '--no-first-run',
+        '--no-zygote',
+        '--single-process',
+        '--ignore-certificate-errors',
+        '--ignore-ssl-errors',
+        '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      ],
+      ignoreDefaultArgs: ['--enable-automation'],
+      defaultViewport: null,
+    });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/istniejącej sesji|existing browser session|already in use|SingletonLock/i.test(msg)) {
