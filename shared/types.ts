@@ -323,7 +323,7 @@ export type TacticSet = Pick<
   | 'flowIdleEnabled'
   | 'flowIdleSeconds'
 >;
-export const TACTIC_IDS = ['volume', 'maxprofit', 'counterflow'] as const;
+export const TACTIC_IDS = ['counterflow'] as const;
 export type EntryMode = 'scenario' | 'counterflow';
 
 /** Pojedyncza transakcja na rynku tokena (z GeckoTerminal albo symulatora) — „oczy” taktyki Kontra. */

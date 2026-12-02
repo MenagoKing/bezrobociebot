@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AccountInfo, TokenInfo } from '../../../shared/types.ts';
+import type { AccountInfo } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { addressUrl, chainName } from '../chains.ts';
 import { ExtLink } from '../components/ExtLink.tsx';
@@ -74,10 +74,6 @@ const CALLOUT_CSS = `
 }
 `;
 
-function looksLikeAddress(q: string): boolean {
-  return /0x[0-9a-fA-F]{40}/.test(q) || /[1-9A-HJ-NP-Za-km-z]{32,44}/.test(q);
-}
-
 // Typy stanu logowania (zgodne z backendem)
 type PumpLoginState = 'logged_in' | 'logged_out' | 'terms' | 'verification' | 'unknown' | 'closed';
 interface PumpLoginStatus {
@@ -99,39 +95,8 @@ const LOGIN_LABEL: Record<PumpLoginState, [string, LoginTone]> = {
 export function Callout() {
   const sessionToken = useStore((s) => s.token);
 
-  // token: z bieżącej sesji albo wpisany ręcznie (CA lub link)
-  const [manual, setManual] = useState('');
-  const [manualToken, setManualToken] = useState<TokenInfo | null>(null);
-  const [tokenError, setTokenError] = useState<string | null>(null);
-  const [resolving, setResolving] = useState(false);
-  useEffect(() => {
-    const q = manual.trim();
-    setManualToken(null);
-    setTokenError(null);
-    if (!q) return;
-    if (!looksLikeAddress(q)) {
-      setTokenError('Wklej adres kontraktu (CA) albo link do tokena');
-      return;
-    }
-    let cancelled = false;
-    setResolving(true);
-    const t = setTimeout(() => {
-      api
-        .get<TokenInfo>(`/api/token/resolve?address=${encodeURIComponent(q)}`)
-        .then((tok) => !cancelled && setManualToken(tok))
-        .catch((e) => !cancelled && setTokenError((e as Error).message))
-        .finally(() => !cancelled && setResolving(false));
-    }, 350);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-      setResolving(false);
-    };
-  }, [manual]);
-
-  const usingManual = manual.trim().length > 0;
-  const token = usingManual ? manualToken : sessionToken;
-  const isSessionToken = !!token && !!sessionToken && token.address === sessionToken.address;
+  // token: zawsze ten z bieżącej sesji (jedyny dostępny w Callout)
+  const token = sessionToken;
 
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '');
   useEffect(() => localStorage.setItem(DRAFT_KEY, draft), [draft]);
@@ -292,35 +257,20 @@ export function Callout() {
                       <b className="co-token-name">{token.name}</b>
                       <span className="muted">({token.symbol})</span>
                       <span className="badge b-cyan">{chainName(token.chain)}</span>
-                      <Badge tone={isSessionToken ? 'green' : 'gray'}>{isSessionToken ? 'token bieżącej sesji' : 'wpisany ręcznie'}</Badge>
+                      <Badge tone="green">token bieżącej sesji</Badge>
                     </div>
                     <div className="co-token-addr mono faint" title={token.address}>
                       {token.address}
                     </div>
                   </>
-                ) : resolving ? (
-                  <span className="muted">Szukam tokena…</span>
                 ) : (
                   <>
                     <b className="co-token-name">Brak tokena</b>
-                    <div className="small muted">Wklej niżej adres kontraktu albo link — albo uruchom sesję, wtedy token podstawi się sam.</div>
+                    <div className="small muted">Uruchom sesję na tokenie — Callout używa zawsze tokena z bieżącej sesji.</div>
                   </>
                 )}
               </div>
             </div>
-            <input
-              className="mono co-token-input"
-              value={manual}
-              onChange={(e) => setManual(e.target.value)}
-              placeholder={sessionToken ? `Inny token? Wklej CA albo link (puste = ${sessionToken.symbol} z bieżącej sesji)` : 'Wklej adres kontraktu (CA) albo link z pump.fun'}
-              spellCheck={false}
-              aria-label="CA albo link tokena"
-            />
-            {tokenError && (
-              <div className="err-box small" style={{ marginTop: 10 }}>
-                {tokenError}
-              </div>
-            )}
           </div>
 
           <div className="co-sec">

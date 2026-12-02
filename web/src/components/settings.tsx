@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { SCENARIOS, SCENARIO_LABELS, type AppSettings, type Preset, type Scenario, type SettingsSection } from '../../../shared/types.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import { SCENARIOS, SCENARIO_LABELS, type AppSettings, type Scenario, type SettingsSection } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
-import { ActionButton, Panel, Tabs, Toggle } from './ui.tsx';
+import { ActionButton, Panel, Toggle } from './ui.tsx';
 
 export type Field =
   | { key: string; label: string; type: 'number'; unit?: string; step?: number; min?: number; max?: number; help?: string; def?: number }
@@ -23,6 +23,8 @@ function formatDefault(f: Field): string | null {
   if (f.def === undefined) return null;
   if (f.type === 'toggle') return f.def ? 'włączone' : 'wyłączone';
   if (f.type === 'number') return `${f.def.toLocaleString('pl-PL')}${f.unit ? ` ${f.unit}` : ''}`;
+  if (f.type === 'select') return f.options.find(([v]) => v === String(f.def))?.[1] ?? String(f.def);
+  if (f.type === 'scenarios') return f.def.length ? f.def.map((x) => SCENARIO_LABELS[x]).join(', ') : 'brak';
   return String(f.def);
 }
 
@@ -110,6 +112,9 @@ export function SettingsForm<K extends SettingsSection>(props: {
     if (!dirty && stored) setDraft({ ...(stored as unknown as Draft) });
   }, [stored, dirty]);
 
+  /** Czy pole różni się od zapisanego na serwerze. */
+  const changed = (key: string) => dirty && JSON.stringify(draft[key]) !== JSON.stringify((stored as unknown as Draft | undefined)?.[key]);
+
   const set = (key: string, v: unknown) => {
     setDraft((d) => ({ ...d, [key]: v }));
     setDirty(true);
@@ -162,7 +167,7 @@ export function SettingsForm<K extends SettingsSection>(props: {
       }
     >
       {error && <div className="err-box" style={{ marginBottom: 12 }}>{error}</div>}
-      <div className={props.aside ? 'grid g-main' : ''}>
+      <div className={props.aside && !props.tabbed ? 'grid g-main' : ''}>
         <div>
           {props.master && (
             <label className={`form-master ${masterOff ? '' : 'on'}`}>
@@ -173,19 +178,61 @@ export function SettingsForm<K extends SettingsSection>(props: {
               </span>
             </label>
           )}
-          {props.tabbed && (
-            <div className="form-tabs">
-              <Tabs tabs={tabs.map((t) => [t, t] as [string, ReactNode])} value={activeTab} onChange={setActiveTab} />
+          {props.tabbed ? (
+            <div className={`set-wrap ${masterOff ? 'form-disabled' : ''}`}>
+              <div className="set-split">
+                <nav className="set-nav" aria-label="Grupy ustawień">
+                  {tabs.map((t) => {
+                    const fields = props.groups.filter((g) => tabOf(g) === t).flatMap((g) => g.fields);
+                    return (
+                      <button type="button" key={t} className={`set-nav-item ${t === activeTab ? 'on' : ''}`} onClick={() => setActiveTab(t)} aria-current={t === activeTab ? 'true' : undefined}>
+                        <span>{t}</span>
+                        {fields.some((f) => changed(f.key)) ? <span className="set-nav-dot" title="Niezapisane zmiany" /> : <span className="set-nav-count">{fields.length}</span>}
+                      </button>
+                    );
+                  })}
+                </nav>
+                <div className="set-pane">
+                  {props.groups
+                    .filter((g) => tabOf(g) === activeTab)
+                    .map((g) => (
+                      <section className="set-group" key={g.title}>
+                        <header className="set-group-head">
+                          <h3>{g.title}</h3>
+                          {g.desc && <p>{g.desc}</p>}
+                        </header>
+                        <div className="set-rows">
+                          {g.fields.map((f) => {
+                            const def = formatDefault(f);
+                            const wide = f.type === 'scenarios';
+                            const Row = f.type === 'toggle' || wide ? 'div' : 'label';
+                            return (
+                              <Row className={`set-row ${wide ? 'wide' : ''} ${changed(f.key) ? 'changed' : ''}`} key={f.key}>
+                                <span className="set-row-text">
+                                  <span className="set-row-label">{f.label}</span>
+                                  {f.help && <span className="field-help">{f.help}</span>}
+                                </span>
+                                <span className={`set-row-ctl ${f.type === 'toggle' ? 'end' : ''}`}>
+                                  <FieldInput field={f} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
+                                  {def && <span className="field-def">Domyślnie: {def}</span>}
+                                </span>
+                              </Row>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ))}
+                  {props.aside && <div className="set-aside">{props.aside(draft as unknown as AppSettings[K])}</div>}
+                </div>
+              </div>
             </div>
-          )}
-          <div className={masterOff ? 'form-disabled' : ''}>
-            {props.groups
-              .filter((g) => !props.tabbed || tabOf(g) === activeTab)
-              .map((g) => (
+          ) : (
+            <div className={masterOff ? 'form-disabled' : ''}>
+              {props.groups.map((g) => (
                 <div className="form-section" key={g.title}>
-                  {(!props.tabbed || g.tab) && <h4>{g.title}</h4>}
+                  <h4>{g.title}</h4>
                   {g.desc && <p className="form-section-desc">{g.desc}</p>}
-                  <div className={`form-grid ${props.tabbed ? 'form-aligned' : ''}`}>
+                  <div className="form-grid">
                     {g.fields.map((f) => {
                       const def = formatDefault(f);
                       return (
@@ -204,64 +251,10 @@ export function SettingsForm<K extends SettingsSection>(props: {
                   </div>
                 </div>
               ))}
-          </div>
+            </div>
+          )}
         </div>
-        {props.aside && <div>{props.aside(draft as unknown as AppSettings[K])}</div>}
-      </div>
-    </Panel>
-  );
-}
-
-/** Zapisywanie i wczytywanie presetów konfiguracji. */
-export function PresetBar({ kind }: { kind: Preset['kind'] }) {
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [selected, setSelected] = useState<number | ''>('');
-  const [name, setName] = useState('');
-  const load = useCallback(() => api.get<Preset[]>(`/api/presets?kind=${kind}`).then(setPresets), [kind]);
-  useEffect(() => {
-    void load().catch(() => undefined);
-  }, [load]);
-
-  return (
-    <Panel title={`Presety (${kind === 'trading' ? 'handel + ryzyko' : 'analiza'})`}>
-      <div className="row">
-        <select value={selected} onChange={(e) => setSelected(e.target.value ? Number(e.target.value) : '')} style={{ minWidth: 200 }}>
-          <option value="">— wybierz preset —</option>
-          {presets.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <ActionButton className="btn-sm" disabled={selected === ''} onClick={() => api.post(`/api/presets/${selected}/apply`)} success="Preset wczytany">
-          Wczytaj
-        </ActionButton>
-        <ActionButton
-          className="btn-sm btn-ghost"
-          disabled={selected === ''}
-          onClick={async () => {
-            await api.del(`/api/presets/${selected}`);
-            setSelected('');
-            await load();
-          }}
-          success="Preset usunięty"
-        >
-          Usuń
-        </ActionButton>
-        <span className="grow" />
-        <input placeholder="nazwa nowego presetu" value={name} onChange={(e) => setName(e.target.value)} style={{ width: 200 }} />
-        <ActionButton
-          className="btn-sm btn-primary"
-          disabled={!name.trim()}
-          onClick={async () => {
-            await api.post('/api/presets', { kind, name: name.trim() });
-            setName('');
-            await load();
-          }}
-          success="Zapisano bieżącą konfigurację jako preset"
-        >
-          Zapisz bieżącą
-        </ActionButton>
+        {props.aside && !props.tabbed && <div>{props.aside(draft as unknown as AppSettings[K])}</div>}
       </div>
     </Panel>
   );

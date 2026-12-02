@@ -221,7 +221,7 @@ const tacticSetSchema = z
   });
 
 /** Taktyki Playzone — edytowalne w zakładce „Strategia”. */
-export const tacticsSchema = z.object({ volume: tacticSetSchema, maxprofit: tacticSetSchema, counterflow: tacticSetSchema });
+export const tacticsSchema = z.object({ counterflow: tacticSetSchema });
 
 export const SECTION_SCHEMAS = {
   trading: tradingSchema,

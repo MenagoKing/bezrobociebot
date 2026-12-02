@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { SCENARIO_LABELS, type ExecutionMode, type MarketSnapshot, type Scenario, type TacticId, type TacticSet, type TradingConfig } from '../../../shared/types.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import { type ExecutionMode, type MarketSnapshot, type TacticId, type TacticSet, type TradingConfig } from '../../../shared/types.ts';
 import { DEFAULT_TACTICS } from '../../../shared/tactics.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
@@ -27,18 +27,6 @@ const ico = (d: ReactNode) => (
 );
 
 export const TACTIC_META: TacticMeta[] = [
-  {
-    id: 'volume',
-    name: 'Volumen',
-    desc: 'Kupuje, gdy na rynku rośnie wolumen i przeważają kupujący — wchodzi tam, gdzie ruch jest prawdziwy. Krótkie pozycje, szybkie wyjście.',
-    icon: ico(<path d="M4 20V14M9 20V9M14 20V12M19 20V4" />),
-  },
-  {
-    id: 'maxprofit',
-    name: 'Max profit',
-    desc: 'Wchodzi tylko w mocny wzrost i pozwala zyskom rosnąć: zamiast sztywnego celu sprzedaje, gdy cena cofnie się od szczytu (trailing stop).',
-    icon: ico(<path d="M3 17l6-6 4 4 8-8M15 7h6v6" />),
-  },
   {
     id: 'counterflow',
     name: 'Kontra',
@@ -77,8 +65,6 @@ export function activeTactic(t: TradingConfig, tactics: Tactic[]): TacticId | nu
   return tactics.find((tac) => matchesTactic(t, tac.set))?.id ?? null;
 }
 
-const scen = (list: readonly Scenario[]) => list.map((s) => SCENARIO_LABELS[s]).join(', ');
-
 /** Ustawienia startu sesji — gdy Playzone jest na ekranie przed uruchomieniem bota. */
 export interface PlayzoneLaunch {
   tokenSymbol: string;
@@ -108,7 +94,7 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
   const trading = useStore((s) => s.settings.trading);
   const tactics = useTactics();
   const active = activeTactic(trading, tactics);
-  const [picked, setPicked] = useState<TacticId | null>(active ?? 'volume');
+  const [picked, setPicked] = useState<TacticId | null>(active ?? 'counterflow');
   const tactic = tactics.find((t) => t.id === picked) ?? null;
   const inSession = !!session && !launch;
   const running = inSession && session.status === 'running';
@@ -126,9 +112,26 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
     if (!running) await api.post('/api/session/resume');
     toast(running ? `Taktyka: ${tactic?.name}` : `Bot handluje — taktyka: ${tactic?.name ?? 'własne ustawienia'}`, 'ok');
   };
+  // Zatrzymaj: pierwsze kliknięcie uzbraja przycisk, drugie wstrzymuje bota i sprzedaje wszystkie pozycje
+  const [confirmStop, setConfirmStop] = useState(false);
+  useEffect(() => {
+    if (!confirmStop) return;
+    const t = setTimeout(() => setConfirmStop(false), 6000);
+    return () => clearTimeout(t);
+  }, [confirmStop]);
+  useEffect(() => {
+    if (!running) setConfirmStop(false);
+  }, [running]);
   const stop = async () => {
+    if (!confirmStop) {
+      setConfirmStop(true);
+      return;
+    }
+    setConfirmStop(false);
     await api.post('/api/session/pause');
-    toast('Bot zatrzymany — nie otwiera nowych pozycji', 'ok');
+    const orders = await api.post<unknown[]>('/api/commands/sell-all');
+    const n = Array.isArray(orders) ? orders.length : 0;
+    toast(n > 0 ? `Bot zatrzymany — sprzedaję ${n} ${n === 1 ? 'pozycję' : 'pozycji'} po cenie rynkowej` : 'Bot zatrzymany — nie było otwartych pozycji', 'ok');
   };
 
   return (
@@ -142,6 +145,7 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
       }
     >
       <div className="pz-label">Wybierz taktykę</div>
+      <div className="pz-top">
       <div className="pz-grid" role="radiogroup" aria-label="Taktyka bota">
         {tactics.map((t) => (
           <button key={t.id} type="button" role="radio" aria-checked={picked === t.id} disabled={stopping} className={`pz-card${picked === t.id ? ' on' : ''}`} onClick={() => setPicked(t.id)}>
@@ -155,25 +159,28 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
           </button>
         ))}
       </div>
-      {tactic?.set.entryMode === 'counterflow' && (
-        <div className="pz-hint small muted">
-          Kupuje, gdy {tactic.set.flowTriggerCount} osoby z rzędu sprzedadzą po ≥{tactic.set.flowMinTradeUsd} USD (albo sprzedaż przeważy ×
-          {tactic.set.flowDominanceMax > tactic.set.flowDominance ? `${tactic.set.flowDominance}–${tactic.set.flowDominanceMax}` : tactic.set.flowDominance} w {tactic.set.flowWindowSeconds} s) — losową kwotę od{' '}
-          {trading.minTradeUsd} USD do mniejszej z: {trading.maxTradeUsd} USD i średniej sprzedaży. Sprzedaje najbardziej zyskowną pozycję, gdy tak samo inni kupują. Liczy wszystkie transakcje, także z Twoich portfeli
-          (bez zleceń samego bota).{' '}
-          {tactic.set.flowQuietEnabled &&
-            `Gdy w ${Math.round(tactic.set.flowQuietWindowSeconds / 60)} min jest mniej niż ${tactic.set.flowQuietBelowTrades} transakcji, przechodzi w tryb cichego rynku: liczy od ${Math.min(tactic.set.flowMinTradeUsd, tactic.set.flowQuietMinTradeUsd)} USD, reaguje po ${Math.min(tactic.set.flowTriggerCount, tactic.set.flowQuietTriggerCount)} z rzędu i bierze mniejszy zysk.`}
-        </div>
-      )}
+      <div className="pz-controls">
+        <ActionButton className="pz-big pz-start" disabled={stopping || !launchReady || (running && !changed)} onClick={start}>
+          <span className="pz-big-ico" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" /></svg>
+          </span>
+          <span className="pz-big-text">
+            <b>{launch ? 'Start' : running && changed ? 'Zmień taktykę' : 'Start'}</b>
+            <span>{launch ? `na ${launch.tokenSymbol}` : running && !changed ? 'bot już handluje' : 'bot zaczyna handlować'}</span>
+          </span>
+        </ActionButton>
+        <ActionButton className={`pz-big pz-stop${confirmStop ? ' confirm' : ''}`} disabled={stopping || !running} onClick={stop} title={launch ? 'Dostępne po uruchomieniu bota' : undefined}>
+          <span className="pz-big-ico" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1.2" /><rect x="14" y="4" width="5" height="16" rx="1.2" /></svg>
+          </span>
+          <span className="pz-big-text">
+            <b>{confirmStop ? 'Na pewno?' : 'Zatrzymaj'}</b>
+            <span>{confirmStop ? 'sprzeda wszystko — możliwa strata' : running ? 'i sprzedaj wszystkie pozycje' : 'bot nie handluje'}</span>
+          </span>
+        </ActionButton>
+      </div>
+      </div>
       {tactic?.set.entryMode === 'counterflow' && launch && <QuietTokenWarning snapshot={launch.snapshot} className="pz-warn" />}
-      {tactic && tactic.set.entryMode !== 'counterflow' && (
-        <div className="pz-hint small muted">
-          Kupuje przy: {scen(tactic.set.entryScenarios)}
-          {tactic.set.minVolumeRatio > 0 && `, gdy wolumen urośnie co najmniej ×${tactic.set.minVolumeRatio}`}
-          {tactic.set.minBuySellRatio > 0 && ` i kupujących będzie ×${tactic.set.minBuySellRatio} więcej niż sprzedających`}. Sprzedaje też przy: {scen(tactic.set.exitOnScenarios)}. Odstęp między zakupami:{' '}
-          {tactic.set.buyCooldownMaxSeconds > tactic.set.buyCooldownSeconds ? `${tactic.set.buyCooldownSeconds}–${tactic.set.buyCooldownMaxSeconds}` : tactic.set.buyCooldownSeconds} s.
-        </div>
-      )}
       {!active && !tactic && <div className="pz-hint small faint">Obecnie bot używa własnych ustawień z zakładki Ustawienia → Strategia.</div>}
 
       {launch && (
@@ -223,18 +230,6 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
         </div>
       )}
 
-      <div className="pz-actions">
-        <ActionButton className="btn-primary btn-lg pz-btn" disabled={stopping || !launchReady || (running && !changed)} onClick={start}>
-          ▶ {launch ? `Start na ${launch.tokenSymbol}` : running && changed ? 'Zmień taktykę' : 'Start'}
-        </ActionButton>
-        <ActionButton className="btn-lg pz-btn" disabled={stopping || !running} onClick={stop} title={launch ? 'Dostępne po uruchomieniu bota' : undefined}>
-          ❚❚ Zatrzymaj
-        </ActionButton>
-        <span className="small faint">
-          Kwoty transakcji i limity ryzyka zostają takie jak w Ustawieniach.{' '}
-          {launch ? 'Po starcie możesz w każdej chwili zatrzymać bota albo zmienić taktykę.' : 'Zatrzymanie wstrzymuje decyzje bota — otwartych pozycji nie sprzedaje (do tego służy „Sprzedaj wszystko” w Pozycjach).'}
-        </span>
-      </div>
     </Panel>
   );
 }

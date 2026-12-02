@@ -34,7 +34,6 @@ export function FlowPanel() {
   const trades = useStore((s) => s.market.flow) ?? [];
   const snapshot = useStore((s) => s.market.snapshot);
   const flow = useStore((s) => s.bot.flow);
-  const signal = useStore((s) => s.bot.lastSignal);
   const now = useNow(1000);
   if (trading.entryMode !== 'counterflow') return null;
 
@@ -48,10 +47,13 @@ export function FlowPanel() {
   const list = trades.slice(-14).reverse();
   const streak = flow?.streak;
   const quietMin = Math.round(trading.flowQuietWindowSeconds / 60);
+  const flowUsd = (flow?.sellUsd ?? 0) + (flow?.buyUsd ?? 0);
+  const sellShare = flowUsd > 0 ? ((flow?.sellUsd ?? 0) / flowUsd) * 100 : 50;
+  const maxLog = Math.max(1, ...list.map((t) => Math.log10(1 + t.usd)));
 
   return (
     <Panel
-      title="Przepływ transakcji — Kontra"
+      title="Przepływ transakcji"
       actions={
         <span className="small faint">
           {quiet && <Badge tone="amber">Cichy rynek</Badge>} transakcje ≥{minUsd} $ · okno {windowSec} s
@@ -66,68 +68,95 @@ export function FlowPanel() {
           rzędu w oknie {Math.round(windowSec / 60)} min i bierze mniejszy zysk (TP maks. 12%). Gdy ruch wróci, progi wrócą do normy.
         </div>
       )}
-      <div className="flow-sum">
-        <div className={`flow-box sell${flow?.signal === 'buy' ? ' hot' : ''}`}>
-          <span className="flow-k">Sprzedaże</span>
-          <b>{flow ? flow.sells : '—'}</b>
-          <span className="small muted">{flow ? `${usd(flow.sellUsd)} · nowe w oknie` : 'czekam na dane'}</span>
-          {flow?.signal === 'buy' && <span className="flow-tag">sygnał kupna</span>}
+      <div className="fl-top">
+        <div className="fl-meter">
+          <div className="fl-sides">
+            <div className={`fl-side sell${flow?.signal === 'buy' ? ' hot' : ''}`}>
+              <span className="flow-k">Sprzedaże</span>
+              <span className="fl-num">
+                <b>{flow ? flow.sells : '—'}</b>
+                <span className="mono">{flow ? usd(flow.sellUsd) : ''}</span>
+              </span>
+            </div>
+            <div className="fl-verdict">
+              {flow?.signal === 'buy' ? (
+                <span className="fl-pill buy">Sygnał kupna</span>
+              ) : flow?.signal === 'sell' ? (
+                <span className="fl-pill sell">Sygnał sprzedaży</span>
+              ) : (
+                <span className="fl-pill">{flow ? 'Brak sygnału' : 'Czekam na dane'}</span>
+              )}
+            </div>
+            <div className={`fl-side buy${flow?.signal === 'sell' ? ' hot' : ''}`}>
+              <span className="flow-k">Kupna</span>
+              <span className="fl-num">
+                <span className="mono">{flow ? usd(flow.buyUsd) : ''}</span>
+                <b>{flow ? flow.buys : '—'}</b>
+              </span>
+            </div>
+          </div>
+          <div className="fl-bar" title="Udział wartości sprzedaży (czerwone) i kupna (zielone) w oknie">
+            <div className="fl-bar-sell" style={{ width: `${sellShare}%` }} />
+          </div>
+          <div className="fl-streak">
+            <span className="flow-k">Seria</span>
+            <span className="fl-dots" aria-hidden="true">
+              {Array.from({ length: need }, (_, i) => (
+                <span key={i} className={`fl-dot${streak && i < streak.count ? ` on ${streak.side}` : ''}`} />
+              ))}
+            </span>
+            <span className="small">
+              {streak ? (
+                <>
+                  <b className={streak.side === 'sell' ? 'neg' : 'pos'}>
+                    {streak.count} × {streak.side === 'sell' ? 'sprzedaż' : 'kupno'}
+                  </b>{' '}
+                  <span className="muted mono">{usd(streak.usd)}</span>
+                </>
+              ) : (
+                <span className="muted">brak</span>
+              )}
+            </span>
+            <span className="small faint fl-rule">
+              reakcja od {need} z rzędu albo przewagi ×{trading.flowDominanceMax > trading.flowDominance ? `${trading.flowDominance}–${trading.flowDominanceMax}` : trading.flowDominance}
+            </span>
+          </div>
         </div>
-        <div className={`flow-box buy${flow?.signal === 'sell' ? ' hot' : ''}`}>
-          <span className="flow-k">Kupna</span>
-          <b>{flow ? flow.buys : '—'}</b>
-          <span className="small muted">{flow ? `${usd(flow.buyUsd)} · nowe w oknie` : 'czekam na dane'}</span>
-          {flow?.signal === 'sell' && <span className="flow-tag">sygnał sprzedaży</span>}
-        </div>
-        <div className="flow-box">
-          <span className="flow-k">TP / SL teraz</span>
-          <b>
-            {flow ? (
-              <>
-                <span className="pos">+{flow.takeProfitPct}%</span> / <span className="neg">−{flow.stopLossPct}%</span>
-              </>
-            ) : (
-              '—'
-            )}
-          </b>
-          <span className="small muted">{flow ? `zmienność ${flow.volatilityPct}%${quiet ? ' · cichy rynek' : ''}` : 'po starcie bota'}</span>
+        <div className="fl-levels">
+          <span className="flow-k">Cele pozycji teraz</span>
+          <div className="fl-level">
+            <span className="muted">Take profit</span>
+            <b className="pos mono">{flow ? `+${flow.takeProfitPct}%` : '—'}</b>
+          </div>
+          <div className="fl-level">
+            <span className="muted">Stop loss</span>
+            <b className="neg mono">{flow ? `−${flow.stopLossPct}%` : '—'}</b>
+          </div>
+          <span className="small faint">{flow ? `zmienność ${flow.volatilityPct}%${quiet ? ' · cichy rynek' : ''}` : 'po starcie bota'}</span>
         </div>
       </div>
-      {flow && (
-        <div className="flow-streak small muted">
-          Z rzędu teraz:{' '}
-          {streak ? (
-            <b className={streak.side === 'sell' ? 'neg' : 'pos'}>
-              {streak.count} × {streak.side === 'sell' ? 'sprzedaż' : 'kupno'} ({usd(streak.usd)})
-            </b>
-          ) : (
-            <b>—</b>
-          )}{' '}
-          · bot reaguje od {need} z rzędu albo przy przewadze ×{trading.flowDominanceMax > trading.flowDominance ? `${trading.flowDominance}–${trading.flowDominanceMax}` : trading.flowDominance} w oknie
-        </div>
-      )}
-      {signal && (
-        <div className="flow-signal">
-          <b>Bot:</b> {signal}
-        </div>
-      )}
       {list.length ? (
-        <div className="flow-list">
-          <div className="flow-note small faint">Przygaszone: poniżej progu, spoza okna albo już wykorzystane przez bota.</div>
+        <div className="fl-list">
+          <div className="fl-list-head">
+            <span>Ostatnie transakcje</span>
+            <span className="faint">przygaszone = nie liczą się do sygnału</span>
+          </div>
           {list.map((t) => (
-            <div key={t.id} className={`flow-row${t.usd < minUsd || t.ts <= countedFrom ? ' old' : ''}${t.own ? ' own' : ''}`}>
-              <Badge tone={t.side === 'buy' ? 'green' : 'red'}>{t.side === 'buy' ? 'Kupno' : 'Sprzedaż'}</Badge>
-              <b className="mono">{usd(t.usd)}</b>
-              <span className="mono small faint" title={t.wallet}>
+            <div key={t.id} className={`fl-row ${t.side}${t.usd < minUsd || t.ts <= countedFrom ? ' old' : ''}${t.own ? ' own' : ''}`}>
+              <span className="fl-row-side">{t.side === 'buy' ? 'Kupno' : 'Sprzedaż'}</span>
+              <b className="mono fl-row-usd">{usd(t.usd)}</b>
+              <span className="fl-row-size" aria-hidden="true">
+                <span style={{ width: `${Math.max(4, (Math.log10(1 + t.usd) / maxLog) * 100)}%` }} />
+              </span>
+              <span className="mono small faint fl-row-wallet" title={t.wallet}>
                 {t.bot ? 'Bot' : t.own ? 'Twój portfel' : shortAddr(t.wallet)}
               </span>
-              <span className="grow" />
-              <span className="small faint">{fmtAgo(t.ts, now)}</span>
+              <span className="small faint fl-row-ago">{fmtAgo(t.ts, now)}</span>
             </div>
           ))}
         </div>
       ) : (
-        <div className="muted small" style={{ padding: '12px 14px' }}>
+        <div className="muted small" style={{ padding: '14px 16px' }}>
           Czekam na transakcje z rynku (GeckoTerminal podaje je co ~30 s)…
         </div>
       )}

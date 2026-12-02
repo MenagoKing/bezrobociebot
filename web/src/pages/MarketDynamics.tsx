@@ -1,6 +1,6 @@
 import { SCENARIO_LABELS, SCENARIOS } from '../../../shared/types.ts';
 import { CandleChart } from '../components/charts.tsx';
-import { PresetBar, SettingsForm, type FieldGroup } from '../components/settings.tsx';
+import { SettingsForm, type FieldGroup } from '../components/settings.tsx';
 import { Badge, Panel, SCENARIO_COLOR, ScenarioBadge } from '../components/ui.tsx';
 import { MetricGrid, ScenarioCard } from '../components/widgets.tsx';
 import { fmtAgo, fmtTime } from '../format.ts';
@@ -99,7 +99,6 @@ export function MarketDynamics() {
           <CandleChart candles={candles} height={320} />
         </Panel>
       )}
-      <PresetBar kind="analysis" />
       <SettingsForm section="analysis" title="Konfiguracja analizy" groups={ANALYSIS_GROUPS} tabbed />
     </>
   );

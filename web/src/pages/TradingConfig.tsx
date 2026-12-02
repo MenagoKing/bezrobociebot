@@ -1,11 +1,12 @@
 import type { TradingConfig as TC } from '../../../shared/types.ts';
-import { PresetBar, SettingsForm, type FieldGroup } from '../components/settings.tsx';
+import { SettingsForm, type FieldGroup } from '../components/settings.tsx';
 import { fmtPct, fmtSol, fmtUsd } from '../format.ts';
 import { useStore } from '../store.ts';
 
 const TRADING_GROUPS: FieldGroup[] = [
   {
-    title: 'Kwoty transakcji',
+    title: 'Kwoty',
+    desc: 'Ile bot wydaje na jedną transakcję.',
     fields: [
       { key: 'minTradeUsd', label: 'Minimalna kwota', type: 'number', unit: 'USD', step: 0.05, def: 0.2 },
       { key: 'maxTradeUsd', label: 'Maksymalna kwota', type: 'number', unit: 'USD', step: 0.05, def: 1.5 },
@@ -14,32 +15,9 @@ const TRADING_GROUPS: FieldGroup[] = [
     ],
   },
   {
-    title: 'Czas',
+    title: 'Pozycje',
+    desc: 'Ile pozycji naraz i na jakich tokenach wolno je otwierać.',
     fields: [
-      { key: 'minHoldSeconds', label: 'Min. czas utrzymywania pozycji', type: 'number', unit: 's', step: 1, def: 60 },
-      { key: 'maxHoldSeconds', label: 'Maks. czas utrzymywania', type: 'number', unit: 's', step: 1, def: 900, help: '0 = bez limitu' },
-      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 1, def: 90 },
-      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 1, def: 90, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
-      { key: 'evaluationIntervalSeconds', label: 'Częstotliwość decyzji', type: 'number', unit: 's', step: 1, def: 3 },
-    ],
-  },
-  {
-    title: 'Wyjście z pozycji',
-    fields: [
-      { key: 'takeProfitPct', label: 'Take profit', type: 'number', unit: '%', step: 0.5, def: 15, help: '0 = wyłączone' },
-      { key: 'stopLossPct', label: 'Stop loss', type: 'number', unit: '%', step: 0.5, def: 10, help: 'Po min. czasie trzymania' },
-      { key: 'trailingStopPct', label: 'Trailing stop', type: 'number', unit: '%', step: 0.5, def: 8, help: 'Od szczytu, gdy pozycja była na plusie' },
-      { key: 'hardStopLossPct', label: 'Twardy stop loss', type: 'number', unit: '%', step: 0.5, def: 25, help: 'Działa zawsze, także przed min. czasem' },
-      { key: 'exitOnScenarios', label: 'Wyjście przy scenariuszach', type: 'scenarios', def: ['DOWNTREND'] },
-    ],
-  },
-  {
-    title: 'Wejście w pozycję',
-    fields: [
-      { key: 'entryScenarios', label: 'Kupuj tylko przy scenariuszach', type: 'scenarios', def: ['MODERATE_GROWTH', 'BASE_BUILDING'], help: 'Pusta lista = strategia nie kupuje (tylko polecenia ręczne)' },
-      { key: 'minConfidence', label: 'Min. pewność klasyfikacji', type: 'number', step: 0.05, min: 0, max: 1, def: 0.3, help: '0–1' },
-      { key: 'minVolumeRatio', label: 'Min. wzrost wolumenu', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.5 = wolumen o 50% wyższy niż wcześniej' },
-      { key: 'minBuySellRatio', label: 'Min. przewaga kupujących (5 min)', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.3 = o 30% więcej kupna niż sprzedaży' },
       { key: 'maxOpenPositions', label: 'Maks. liczba otwartych pozycji', type: 'number', step: 1, min: 1, def: 1 },
       {
         key: 'maxPositionsPerWallet',
@@ -54,7 +32,40 @@ const TRADING_GROUPS: FieldGroup[] = [
     ],
   },
   {
-    title: 'Wykonanie (live, wszystkie sieci)',
+    title: 'Wejście',
+    desc: 'Warunki kupna w trybie scenariuszy. Taktyka Kontra ma własne reguły w zakładce Strategia.',
+    fields: [
+      { key: 'entryScenarios', label: 'Kupuj tylko przy scenariuszach', type: 'scenarios', def: ['MODERATE_GROWTH', 'BASE_BUILDING'], help: 'Pusta lista = strategia nie kupuje (tylko polecenia ręczne)' },
+      { key: 'minConfidence', label: 'Min. pewność klasyfikacji', type: 'number', step: 0.05, min: 0, max: 1, def: 0.3, help: '0–1' },
+      { key: 'minVolumeRatio', label: 'Min. wzrost wolumenu', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.5 = wolumen o 50% wyższy niż wcześniej' },
+      { key: 'minBuySellRatio', label: 'Min. przewaga kupujących (5 min)', type: 'number', unit: '×', step: 0.1, min: 0, def: 0, help: '0 = wyłączone; 1.3 = o 30% więcej kupna niż sprzedaży' },
+    ],
+  },
+  {
+    title: 'Wyjście',
+    desc: 'Kiedy bot zamyka pozycję.',
+    fields: [
+      { key: 'takeProfitPct', label: 'Take profit', type: 'number', unit: '%', step: 0.5, def: 15, help: '0 = wyłączone' },
+      { key: 'stopLossPct', label: 'Stop loss', type: 'number', unit: '%', step: 0.5, def: 10, help: 'Po min. czasie trzymania' },
+      { key: 'trailingStopPct', label: 'Trailing stop', type: 'number', unit: '%', step: 0.5, def: 8, help: 'Od szczytu, gdy pozycja była na plusie' },
+      { key: 'hardStopLossPct', label: 'Twardy stop loss', type: 'number', unit: '%', step: 0.5, def: 25, help: 'Działa zawsze, także przed min. czasem' },
+      { key: 'exitOnScenarios', label: 'Wyjście przy scenariuszach', type: 'scenarios', def: ['DOWNTREND'] },
+    ],
+  },
+  {
+    title: 'Czas',
+    desc: 'Jak długo trzymać pozycję i jak często działać.',
+    fields: [
+      { key: 'minHoldSeconds', label: 'Min. czas utrzymywania pozycji', type: 'number', unit: 's', step: 1, def: 60 },
+      { key: 'maxHoldSeconds', label: 'Maks. czas utrzymywania', type: 'number', unit: 's', step: 1, def: 900, help: '0 = bez limitu' },
+      { key: 'buyCooldownSeconds', label: 'Odstęp między zakupami (min.)', type: 'number', unit: 's', step: 1, def: 90 },
+      { key: 'buyCooldownMaxSeconds', label: 'Odstęp między zakupami (maks.)', type: 'number', unit: 's', step: 1, def: 90, help: '≤ minimum = odstęp stały; wyżej = bot losuje odstęp z tego zakresu po każdym zakupie' },
+      { key: 'evaluationIntervalSeconds', label: 'Częstotliwość decyzji', type: 'number', unit: 's', step: 1, def: 3 },
+    ],
+  },
+  {
+    title: 'Wykonanie (live)',
+    desc: 'Parametry prawdziwych zleceń — wszystkie sieci.',
     fields: [
       { key: 'slippageBps', label: 'Maks. poślizg', type: 'number', unit: 'bps', step: 10, def: 300, help: '100 bps = 1%' },
       { key: 'priorityFeeLamports', label: 'Opłata priorytetowa (Solana)', type: 'number', unit: 'lamport', step: 10000, def: 100_000, help: '1 SOL = 1 000 000 000 lamportów. Gaz w sieciach EVM ustala RPC.' },
@@ -62,6 +73,7 @@ const TRADING_GROUPS: FieldGroup[] = [
   },
   {
     title: 'Symulacja (paper)',
+    desc: 'Koszty i kapitał używane w trybie symulacji.',
     fields: [
       { key: 'paperStartingCapitalUsd', label: 'Domyślny kapitał początkowy', type: 'number', unit: 'USD', step: 0.1, def: 1.5 },
       { key: 'paperPlatformFeePct', label: 'Prowizja platformy', type: 'number', unit: '%', step: 0.05, def: 1 },
@@ -139,13 +151,10 @@ function CostEstimator({ cfg }: { cfg: TC }) {
   );
 }
 
-/** Ustawienia → Strategia: kwoty, czasy, wejście/wyjście, wykonanie, symulacja + presety. */
+/** Ustawienia → Strategia: kwoty, czasy, wejście/wyjście, wykonanie, symulacja. */
 export function StrategySettings() {
   return (
-    <>
-      <PresetBar kind="trading" />
-      <SettingsForm section="trading" title="Strategia i wykonanie" groups={TRADING_GROUPS} tabbed aside={(draft) => <CostEstimator cfg={draft} />} />
-    </>
+    <SettingsForm section="trading" title="Handel i wykonanie" groups={TRADING_GROUPS} tabbed aside={(draft) => <CostEstimator cfg={draft} />} />
   );
 }
 

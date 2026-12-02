@@ -79,5 +79,5 @@ test('filtry wolumenu: wzrost wolumenu i przewaga kupujących blokują albo dopu
 test('domyślne taktyki Playzone przechodzą walidację ustawień', async () => {
   const { tacticsSchema, DEFAULT_SETTINGS: D } = await import('../src/config/schema.ts');
   assert.equal(tacticsSchema.safeParse(D.tactics).success, true);
-  assert.equal(tacticsSchema.safeParse({ ...D.tactics, volume: { ...D.tactics.volume, minHoldSeconds: 600, maxHoldSeconds: 60 } }).success, false);
+  assert.equal(tacticsSchema.safeParse({ ...D.tactics, counterflow: { ...D.tactics.counterflow, minHoldSeconds: 600, maxHoldSeconds: 60 } }).success, false);
 });

@@ -74,8 +74,8 @@ const SECTIONS: Section[] = [
     id: 'strategy',
     group: 'Bot',
     icon: ICONS.strategy,
-    title: 'Strategia',
-    desc: 'Ile kupować i kiedy sprzedawać',
+    title: 'Handel',
+    desc: 'Kwoty, pozycje, wejście i wyjście',
     render: () => <StrategySettings />,
   },
   {
@@ -120,6 +120,7 @@ const SECTIONS: Section[] = [
   },
 ];
 
+const GROUPS = [...new Set(SECTIONS.map((s) => s.group))];
 const IDS = new Set(SECTIONS.map((s) => s.id));
 
 /** Sekcja z adresu: #settings/<sekcja>. */
@@ -152,30 +153,33 @@ export function Settings() {
         <div className="page-sub">Wybierz, co chcesz zmienić. Zmiany działają od razu — bez restartu.</div>
       </div>
 
-      {/* wybór sekcji — duże kafle */}
-      <nav className="settings-tiles" aria-label="Sekcje ustawień">
-        {SECTIONS.map((s) => (
-          <button key={s.id} className={`settings-tile ${s.id === active ? 'on' : ''}`} onClick={() => open(s.id)} aria-current={s.id === active ? 'page' : undefined}>
-            <span className="settings-tile-ico">{s.icon}</span>
-            <span className="settings-tile-text">
-              <span className="settings-tile-title">
-                {s.title}
-                {s.id === 'monitoring' && errors > 0 && <span className="nav-badge">{errors}</span>}
-              </span>
-              <span className="settings-tile-desc">{s.desc}</span>
-            </span>
-          </button>
-        ))}
+      {/* wybór sekcji — zwarte kafle pogrupowane tematycznie */}
+      <nav className="settings-groups" aria-label="Sekcje ustawień">
+        {GROUPS.map((g) => {
+          const items = SECTIONS.filter((s) => s.group === g);
+          return (
+            <div className="settings-group" key={g} style={{ gridColumn: `span ${items.length}` }}>
+              <span className="settings-group-label">{g}</span>
+              <div className="settings-tiles" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
+                {items.map((s) => (
+                  <button key={s.id} className={`settings-tile ${s.id === active ? 'on' : ''}`} onClick={() => open(s.id)} aria-current={s.id === active ? 'page' : undefined}>
+                    <span className="settings-tile-ico">{s.icon}</span>
+                    <span className="settings-tile-text">
+                      <span className="settings-tile-title">
+                        {s.title}
+                        {s.id === 'monitoring' && errors > 0 && <span className="nav-badge">{errors}</span>}
+                      </span>
+                      <span className="settings-tile-desc">{s.desc}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </nav>
 
       <section className="settings-content">
-        <header className="settings-head">
-          <span className="settings-head-ico">{section.icon}</span>
-          <div>
-            <h2 className="settings-title">{section.title}</h2>
-            <div className="page-sub">{section.desc}</div>
-          </div>
-        </header>
         <div className="settings-body">{section.render()}</div>
       </section>
     </>

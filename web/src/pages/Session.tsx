@@ -47,40 +47,37 @@ export function TokenHeader({ token, snapshot, actions }: { token: TokenInfo; sn
   const liquidity = snapshot?.liquidityUsd ?? token.liquidityUsd;
   const volume = snapshot?.volume24hUsd ?? token.volume24hUsd;
   return (
-    <div className="chart-head">
-      <div className="chart-head-top">
-        <div className="row" style={{ flexWrap: 'nowrap', minWidth: 0 }}>
-          {token.imageUrl && <img src={token.imageUrl} alt="" style={{ width: 44, height: 44, borderRadius: '50%', flex: 'none' }} />}
-          <div style={{ minWidth: 0 }}>
-            <div className="row" style={{ fontWeight: 700, fontSize: 18, gap: 8 }}>
-              <span>
-                {token.name} <span className="muted">({token.symbol})</span>
-              </span>
+    <div className="chart-head th">
+      <div className="th-top">
+        <div className="th-id">
+          <span className="th-avatar">
+            <TokenAvatar url={token.imageUrl} symbol={token.symbol} />
+          </span>
+          <div className="th-id-text">
+            <div className="th-name">
+              <b>{token.name}</b>
+              <span className="th-symbol">{token.symbol}</span>
               <span className="badge b-cyan">{chainName(token.chain)}</span>
             </div>
-            <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-              <span className="mono small faint" style={{ wordBreak: 'break-all' }}>
-                {token.address}
+            <button className="th-ca" title={`${token.address} — kliknij, żeby skopiować`} onClick={() => void navigator.clipboard.writeText(token.address).then(() => toast('Skopiowano CA', 'ok'))}>
+              <span className="mono">
+                {token.address.slice(0, 6)}…{token.address.slice(-6)}
               </span>
-              <button className="btn btn-ghost btn-sm" title="Kopiuj CA" onClick={() => void navigator.clipboard.writeText(token.address).then(() => toast('Skopiowano CA', 'ok'))}>
-                Kopiuj
-              </button>
-            </div>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="11" height="11" rx="2" />
+                <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+              </svg>
+              <span className="th-ca-hint">Kopiuj CA</span>
+            </button>
           </div>
         </div>
-        <div className="chart-head-links small">
-          {tokenLinks(token.chain, token.address).map(([label, url]) => (
-            <ExtLink key={label} href={url}>
-              {label} ↗
-            </ExtLink>
-          ))}
-          {actions}
-        </div>
+        {actions && <div className="th-actions">{actions}</div>}
       </div>
-      <div className="ths">
-        <div className="ths-item ths-price">
+
+      <div className="th-main">
+        <div className="th-price">
           <div className="ths-label">Cena</div>
-          <div className="ths-value">${fmtPrice(price)}</div>
+          <div className="th-price-value">${fmtPrice(price)}</div>
           {snapshot && (
             <div className="ths-chips">
               <span className={`ths-chip ${pnlClass(snapshot.priceChange5mPct)}`} title="Zmiana w ostatnich 5 minutach">
@@ -92,42 +89,52 @@ export function TokenHeader({ token, snapshot, actions }: { token: TokenInfo; sn
             </div>
           )}
         </div>
-        <div className="ths-item">
-          <div className="ths-label">Market cap</div>
-          <div className="ths-value">${fmtCompact(token.marketCapUsd)}</div>
-        </div>
-        <div className="ths-item">
-          <div className="ths-label">Płynność</div>
-          <div className="ths-value">${fmtCompact(liquidity)}</div>
-        </div>
-        <div className="ths-item">
-          <div className="ths-label">Wolumen 24 h</div>
-          <div className="ths-value">${fmtCompact(volume)}</div>
-          {snapshot && <div className="ths-sub">5 min: ${fmtCompact(snapshot.volume5mUsd)}</div>}
-        </div>
-        <div className="ths-item">
-          <div className="ths-label">Kupna / sprzedaże (5 min)</div>
-          {snapshot ? (
-            <>
-              <div className="ths-value">
-                <span className="pos">{snapshot.buys5m}</span>
-                <span className="faint"> / </span>
-                <span className="neg">{snapshot.sells5m}</span>
-              </div>
-              <div className="ths-bar" title="Przewaga kupujących (zielone) nad sprzedającymi (czerwone)">
-                <div style={{ width: `${snapshot.buys5m + snapshot.sells5m ? (snapshot.buys5m / (snapshot.buys5m + snapshot.sells5m)) * 100 : 50}%` }} />
-              </div>
-            </>
-          ) : (
-            <div className="ths-value faint">—</div>
-          )}
-        </div>
-        <div className="ths-item">
-          <div className="ths-label">Para</div>
-          <div className="ths-value ths-pair">
-            {token.dexId} <span className="faint">/</span> {token.quoteSymbol}
+        <div className="th-stats">
+          <div className="th-stat">
+            <div className="ths-label">Market cap</div>
+            <div className="ths-value">${fmtCompact(token.marketCapUsd)}</div>
+          </div>
+          <div className="th-stat">
+            <div className="ths-label">Płynność</div>
+            <div className="ths-value">${fmtCompact(liquidity)}</div>
+          </div>
+          <div className="th-stat">
+            <div className="ths-label">Wolumen 24 h</div>
+            <div className="ths-value">${fmtCompact(volume)}</div>
+            {snapshot && <div className="ths-sub">5 min: ${fmtCompact(snapshot.volume5mUsd)}</div>}
+          </div>
+          <div className="th-stat">
+            <div className="ths-label">Kupna / sprzedaże · 5 min</div>
+            {snapshot ? (
+              <>
+                <div className="ths-value">
+                  <span className="pos">{snapshot.buys5m}</span>
+                  <span className="faint"> / </span>
+                  <span className="neg">{snapshot.sells5m}</span>
+                </div>
+                <div className="ths-bar" title="Przewaga kupujących (zielone) nad sprzedającymi (czerwone)">
+                  <div style={{ width: `${snapshot.buys5m + snapshot.sells5m ? (snapshot.buys5m / (snapshot.buys5m + snapshot.sells5m)) * 100 : 50}%` }} />
+                </div>
+              </>
+            ) : (
+              <div className="ths-value faint">—</div>
+            )}
           </div>
         </div>
+      </div>
+
+      <div className="th-foot">
+        <span className="th-pair" title="Giełda i waluta pary">
+          <span className="ths-label">Para</span>
+          {token.dexId} <span className="faint">/</span> {token.quoteSymbol}
+        </span>
+        <span className="th-links">
+          {tokenLinks(token.chain, token.address).map(([label, url]) => (
+            <ExtLink key={label} href={url} className="th-link">
+              {label} ↗
+            </ExtLink>
+          ))}
+        </span>
       </div>
     </div>
   );
