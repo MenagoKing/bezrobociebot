@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { ErrorEntry } from '../../../shared/types.ts';
+import type { ErrorEntry, RecheckResult, UncertainOrder } from '../../../shared/types.ts';
 import { api } from '../api.ts';
+import { txUrl } from '../chains.ts';
+import { ExtLink } from '../components/ExtLink.tsx';
 import { SettingsForm, type FieldGroup } from '../components/settings.tsx';
 import { ActionButton, Badge, DataTable, Kpi, Panel } from '../components/ui.tsx';
-import { fmtAgo, fmtDateTime, fmtDuration, fmtNum } from '../format.ts';
-import { useStore } from '../store.ts';
+import { fmtAgo, fmtDateTime, fmtDuration, fmtNum, shortAddr } from '../format.ts';
+import { toast, useStore } from '../store.ts';
 import { EvmChainsPanel } from '../components/EvmChains.tsx';
 import type { AccountInfo } from '../../../shared/types.ts';
 import { SecretRow } from './Account.tsx';
@@ -17,6 +19,14 @@ const SYSTEM_GROUPS: FieldGroup[] = [
       { key: 'candleRefreshSec', label: 'Odświeżanie świec', type: 'number', unit: 's', step: 5, def: 20 },
       { key: 'walletPollSec', label: 'Odświeżanie portfela', type: 'number', unit: 's', step: 5, def: 30 },
       { key: 'equitySnapshotSec', label: 'Migawki kapitału', type: 'number', unit: 's', step: 5, def: 15 },
+      {
+        key: 'maxConcurrentOrders',
+        label: 'Zlecenia naraz (różne portfele)',
+        type: 'number',
+        step: 1,
+        def: 100_000,
+        help: 'Domyślnie praktycznie bez limitu. Obniż, jeśli RPC zaczyna zwracać HTTP 429 przy wielu portfelach naraz',
+      },
     ],
   },
   {
@@ -35,6 +45,91 @@ const SYSTEM_GROUPS: FieldGroup[] = [
     ],
   },
 ];
+
+/**
+ * Transakcje wysłane, ale bez pewnego wyniku (mogły się wykonać). Bot rozstrzyga je sam: anuluje zawieszone (EVM),
+ * czeka na wygaśnięcie (Solana) i sprawdza nieudane jeszcze przez 24 h. Tu można sprawdzić od razu.
+ */
+function UncertainOrdersPanel() {
+  const lastErrorId = useStore((s) => s.recentErrors[0]?.id ?? 0);
+  const [rows, setRows] = useState<UncertainOrder[]>([]);
+  const load = () => void api.get<UncertainOrder[]>('/api/orders/uncertain').then(setRows).catch(() => undefined);
+  // każde rozstrzygnięcie zapisuje wpis w monitorze błędów — wtedy odświeżamy; do tego co 30 s
+  useEffect(load, [lastErrorId]);
+  useEffect(() => {
+    const t = setInterval(load, 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const recheck = async (o: UncertainOrder) => {
+    const r = await api.post<RecheckResult>(`/api/orders/${o.id}/recheck`);
+    toast(r.message, r.result === 'unknown' ? 'warn' : 'ok', 8000);
+    load();
+  };
+  const now = Date.now();
+  return (
+    <Panel title={`Niepewne transakcje (${rows.length})`} flush actions={<ActionButton className="btn-sm" onClick={load}>Odśwież</ActionButton>}>
+      <DataTable
+        rows={rows}
+        rowKey={(o) => o.id}
+        maxHeight={320}
+        empty="Brak — każda wysłana transakcja ma pewny wynik"
+        columns={[
+          { key: 'at', label: 'Czas', render: (o) => <span className="mono">{fmtDateTime(o.updatedAt)}</span>, sort: (o) => o.updatedAt },
+          {
+            key: 'order',
+            label: 'Zlecenie',
+            render: (o) => (
+              <span>
+                #{o.id} {o.side === 'buy' ? 'kupno' : 'sprzedaż'} {o.tokenSymbol}
+                {o.walletId ? <span className="muted small"> · portfel #{o.walletId}</span> : null}
+              </span>
+            ),
+          },
+          {
+            key: 'tx',
+            label: 'Transakcja',
+            render: (o) =>
+              o.txSignature ? (
+                <ExtLink href={txUrl(o.chain, o.txSignature)} className="mono">
+                  {shortAddr(o.txSignature, 5)}
+                </ExtLink>
+              ) : (
+                '—'
+              ),
+          },
+          {
+            key: 'state',
+            label: 'Stan',
+            render: (o) =>
+              o.reconciling ? (
+                <Badge tone="amber" dot pulse>uzgadniam z siecią</Badge>
+              ) : o.recheckUntil && o.recheckUntil > now ? (
+                <Badge tone="amber">bot sprawdza (do {fmtDateTime(o.recheckUntil)})</Badge>
+              ) : (
+                <Badge tone="red">sprawdź ręcznie</Badge>
+              ),
+          },
+          { key: 'msg', label: 'Opis', className: 'wrap', render: (o) => <span className="small">{o.error}</span> },
+          {
+            key: 'act',
+            label: '',
+            render: (o) =>
+              o.reconciling ? null : (
+                <ActionButton className="btn-sm" onClick={() => recheck(o)}>
+                  Sprawdź ponownie
+                </ActionButton>
+              ),
+          },
+        ]}
+      />
+      <div className="panel-body small muted">
+        Transakcja wysłana, ale bez potwierdzenia, mogła się wykonać. Na sieciach EVM bot sam ją anuluje transakcją zastępczą (0 waluty do siebie z tym samym
+        nonce, koszt jednej opłaty za gaz), a na Solanie czeka, aż wygaśnie. Jeśli to się nie uda, sprawdza ją co 5 min przez 24 h. Wykonaną po czasie
+        transakcję bot księguje sam — także po zakończeniu sesji (wtedy tokeny trzeba sprzedać ręcznie).
+      </div>
+    </Panel>
+  );
+}
 
 /** Ustawienia → Monitoring: stan procesu, błędy i kopie zapasowe. */
 export function SystemMonitoring() {
@@ -63,6 +158,7 @@ export function SystemMonitoring() {
           sub={feed?.lastError ?? (feed?.lastTickAt ? `tick ${fmtAgo(feed.lastTickAt)}` : '')}
         />
       </div>
+      <UncertainOrdersPanel />
       <Panel
         title={`Monitor błędów (${health?.unacknowledgedErrors ?? 0} nowych)`}
         flush
@@ -117,12 +213,38 @@ function PrivateRpcPanel() {
   }, []);
   const rpc = account?.secrets.find((s) => s.name === 'rpc_url');
   return (
-    <Panel title="Prywatny RPC Solany (zaszyfrowany)">
+    <Panel title="Prywatny RPC Solany (zaszyfrowany)" info={<>Adres jest szyfrowany kluczem głównym (MASTER_KEY lub data/master.key), który nie jest zapisany w bazie. Darmowy prywatny RPC dają np. Helius, QuickNode i Triton.</>}>
       {rpc ? <SecretRow name="rpc_url" info={rpc} onChange={setAccount} /> : <div className="muted">Ładowanie…</div>}
-      <div className="small muted mt">
-        Adres jest szyfrowany kluczem głównym (MASTER_KEY lub data/master.key), który nie jest zapisany w bazie. Darmowy prywatny RPC dają np. Helius, QuickNode i Triton.
-      </div>
-    </Panel>
+          </Panel>
+  );
+}
+
+/** Klucz API LI.FI (zaszyfrowany sekret) — bez niego LI.FI pozwala tylko na 200 wycen na 2 h z jednego IP. */
+function LifiKeyPanel() {
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  useEffect(() => {
+    void api.get<AccountInfo>('/api/account').then(setAccount).catch(() => undefined);
+  }, []);
+  const key = account?.secrets.find((s) => s.name === 'lifi_api_key');
+  return (
+    <Panel title="Klucz API LI.FI (zaszyfrowany)" info={<>Bez klucza LI.FI pozwala na 200 wycen swapów na 2 h z jednego IP — sesja na sieci EVM zużywa to w kilka minut i sprzedaże zaczynają odpadać (HTTP 429). Z kluczem: 100 zapytań na minutę.
+        Klucz założysz za darmo na portal.li.fi. Wklej go tutaj — nie w pole „Adres API LI.FI” w sieciach EVM niżej.</>}>
+      {key ? <SecretRow name="lifi_api_key" info={key} onChange={setAccount} /> : <div className="muted">Ładowanie…</div>}
+          </Panel>
+  );
+}
+
+/** Klucz API Jupiter (zaszyfrowany sekret) — bez niego limit to 0,5 zapytania/s, a każda transakcja potrzebuje dwóch. */
+function JupiterKeyPanel() {
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  useEffect(() => {
+    void api.get<AccountInfo>('/api/account').then(setAccount).catch(() => undefined);
+  }, []);
+  const key = account?.secrets.find((s) => s.name === 'jupiter_api_key');
+  return (
+    <Panel title="Klucz API Jupiter (zaszyfrowany)" info={<>Bez klucza Jupiter pozwala na 0,5 zapytania na sekundę, a każda transakcja na Solanie potrzebuje dwóch. Z kluczem z portal.jup.ag limit wynika z planu (darmowy: 1/s) i bot sam łączy się z api.jup.ag.</>}>
+      {key ? <SecretRow name="jupiter_api_key" info={key} onChange={setAccount} /> : <div className="muted">Ładowanie…</div>}
+          </Panel>
   );
 }
 
@@ -131,6 +253,8 @@ export function SystemConnections() {
     <>
       <SettingsForm section="system" title="Połączenia, odświeżanie i kopie zapasowe" groups={SYSTEM_GROUPS} tabbed />
       <PrivateRpcPanel />
+      <JupiterKeyPanel />
+      <LifiKeyPanel />
       <EvmChainsPanel />
     </>
   );

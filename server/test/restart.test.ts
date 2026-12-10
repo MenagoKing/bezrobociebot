@@ -25,7 +25,7 @@ test('odzyskiwanie po restarcie: sesja wstrzymana, pozycja zachowana, wznowienie
   for (let i = 0; i < 100 && first.repo.listOpenPositions(session.id).length === 0; i++) await sleep(50);
   assert.equal(first.repo.listOpenPositions(session.id).length, 1);
   // „awaria”: bez zamykania sesji
-  stopServices(first);
+  await stopServices(first);
   first.db.close();
 
   const second = createApp({ dbFile });
@@ -47,7 +47,7 @@ test('odzyskiwanie po restarcie: sesja wstrzymana, pozycja zachowana, wznowienie
   assert.equal(ended.status, 'stopped');
   assert.equal(second.repo.listOpenPositions(session.id).length, 0);
 
-  stopServices(second);
+  await stopServices(second);
   second.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

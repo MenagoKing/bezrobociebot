@@ -103,8 +103,9 @@ Zanim użyjesz prawdziwych pieniędzy:
 
 ### Kilka portfeli (jedna pozycja na portfel)
 
-**Konto i portfel → Portfele handlowe → Dodaj portfel** (nowy albo import klucza) dodaje portfele, z których bot otwiera
-pozycje obok portfela głównego. W **Trading Config → Maks. pozycji na jeden portfel** ustaw `1`, a „Maks. liczba otwartych
+**Konta → Portfele handlowe → Dodaj portfel** (import klucza) dodaje portfele, z których bot otwiera pozycje — handluje
+z każdego włączonego portfela (osobnych „botów” już nie ma; starsze boty migracja bazy zamieniła w portfele handlowe).
+Saldo na górnym pasku to suma sald wszystkich portfeli handlowych. W **Trading Config → Maks. pozycji na jeden portfel** ustaw `1`, a „Maks. liczba otwartych
 pozycji” na liczbę portfeli — wtedy każda pozycja idzie z osobnego portfela (np. 2 portfele = 2 pozycje naraz, każda na innym).
 Bot wybiera najmniej zajęty portfel z wystarczającym saldem; sprzedaż zawsze idzie z portfela, który pozycję otworzył.
 Kapitał sesji live to suma sald wszystkich portfeli danej sieci. Dodawanie, włączanie/wyłączanie i usuwanie portfeli
@@ -138,6 +139,19 @@ Feed rynkowy przy błędach przechodzi w stan `degraded`/`down` z wydłużanym o
 
 Kopie zapasowe: automatycznie co N godzin do `data/backups` (rotacja), ręcznie z zakładki System;
 `deploy/offsite-backup.sh` — przykład kopii poza serwer.
+
+### Przeniesienie logowań kont na serwer
+
+Ciasteczka w profilach Chrome są zaszyfrowane kluczem systemu, więc samo skopiowanie `data/` nie przenosi logowań.
+
+1. Na starym komputerze zatrzymaj bota i uruchom `npm run sessions:export`.
+2. Skopiuj na serwer cały `data/` (z `master.key`; bez folderów `wylogowane-*`) szyfrowanym kanałem. Jeśli używasz `MASTER_KEY`, ustaw ten sam.
+3. Na serwerze, przed startem bota: `npm run sessions:import` (jako ten sam użytkownik, który uruchamia bota).
+4. Na starym komputerze: `npm run sessions:clean` i nie uruchamiaj tam więcej bota na tych portfelach.
+
+Kroki 1–2 robi naraz `npm run server:pack`: eksport i jedna paczka `soldesk-serwer-….tgz` obok folderu projektu (kod, `.env`, całe `data/` z pełnymi profilami; bez `node_modules`, logów i folderów `wylogowane-*`/`archiwum-*`). Na serwerze: `tar -xzf` paczki, `npm ci`, `npm run build`, potem krok 3.
+
+Strona może mimo to zażądać ponownego logowania (nowy adres IP, wygasła sesja). Ciasteczka ważne tylko do zamknięcia przeglądarki nie są przenoszone (nie przeżywają też restartu bota).
 
 ### Wymagania sprzętowe
 

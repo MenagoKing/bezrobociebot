@@ -1,0 +1,92 @@
+[
+  {
+    "file": "fragment-01.md",
+    "title": "Import celu wolumenu i pola BotEngine (odstęp, mnożnik celu wolumenu)",
+    "where": "server/src/engine/trading.ts, linie 14–14; server/src/engine/trading.ts, linie 1126–1130",
+    "chars": 608
+  },
+  {
+    "file": "fragment-02.md",
+    "title": "BotEngine: detach(), pause(), resume(), shutdown() — kod zaraz po attach()",
+    "where": "server/src/engine/trading.ts, linie 1217–1248",
+    "chars": 909
+  },
+  {
+    "file": "fragment-03.md",
+    "title": "BotEngine: enterError(), settle(), cooldownCfg()",
+    "where": "server/src/engine/trading.ts, linie 1250–1255; server/src/engine/trading.ts, linie 1257–1269; server/src/engine/trading.ts, linie 1271–1274",
+    "chars": 1525
+  },
+  {
+    "file": "fragment-04.md",
+    "title": "BotEngine.fanOutBuys() — decyzja o zakupach na portfelach; tu jest wywołanie getVolumeTargetMultiplier — część 1/2",
+    "where": "server/src/engine/trading.ts, linie 1276–1327",
+    "chars": 3583
+  },
+  {
+    "file": "fragment-05.md",
+    "title": "BotEngine.fanOutBuys() — decyzja o zakupach na portfelach; tu jest wywołanie getVolumeTargetMultiplier — część 2/2",
+    "where": "server/src/engine/trading.ts, linie 1328–1335",
+    "chars": 530
+  },
+  {
+    "file": "fragment-06.md",
+    "title": "BotEngine.onOrder() — reakcja na zmianę statusu zlecenia",
+    "where": "server/src/engine/trading.ts, linie 1337–1350",
+    "chars": 776
+  },
+  {
+    "file": "fragment-07.md",
+    "title": "BotEngine.schedule() i tick() — główna pętla (to jest „onTick”)",
+    "where": "server/src/engine/trading.ts, linie 1352–1357; server/src/engine/trading.ts, linie 1359–1368",
+    "chars": 675
+  },
+  {
+    "file": "fragment-08.md",
+    "title": "BotEngine.evaluate() — jeden cykl decyzyjny — część 1/2",
+    "where": "server/src/engine/trading.ts, linie 1370–1457",
+    "chars": 3610
+  },
+  {
+    "file": "fragment-09.md",
+    "title": "BotEngine.evaluate() — jeden cykl decyzyjny — część 2/2",
+    "where": "server/src/engine/trading.ts, linie 1458–1468",
+    "chars": 721
+  },
+  {
+    "file": "fragment-10.md",
+    "title": "BotEngine.evaluateFlow() — cykl taktyki Kontra (wyjścia, sprzedaż, kupno) — część 1/2",
+    "where": "server/src/engine/trading.ts, linie 1470–1531",
+    "chars": 3661
+  },
+  {
+    "file": "fragment-11.md",
+    "title": "BotEngine.evaluateFlow() — cykl taktyki Kontra (wyjścia, sprzedaż, kupno) — część 2/2",
+    "where": "server/src/engine/trading.ts, linie 1532–1591",
+    "chars": 3263
+  },
+  {
+    "file": "fragment-12.md",
+    "title": "Ledger.applyBuy() — zapis kupna; tu jest recordTrade (licznik wolumenu)",
+    "where": "server/src/engine/trading.ts, linie 389–432",
+    "chars": 1825
+  },
+  {
+    "file": "fragment-13.md",
+    "title": "Ledger.applySell() — zapis sprzedaży; tu jest recordTrade (licznik wolumenu)",
+    "where": "server/src/engine/trading.ts, linie 434–474",
+    "chars": 1797
+  },
+  {
+    "file": "fragment-14.md",
+    "title": "Plik server/src/engine/volumeTarget.ts (cały)",
+    "where": "server/src/engine/volumeTarget.ts, linie 1–43",
+    "chars": 1787
+  },
+  {
+    "file": "fragment-15.md",
+    "title": "Plik server/src/services/cache.ts (cały) — Redis; ten plik nie jest nigdzie importowany",
+    "where": "server/src/services/cache.ts, linie 1–71",
+    "chars": 2461
+  }
+]

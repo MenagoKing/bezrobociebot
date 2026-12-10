@@ -1,8 +1,19 @@
+import path from 'node:path';
 import { buildServer } from './api/server.ts';
 import { createApp, startServices, stopServices } from './app.ts';
 import { env } from './config/env.ts';
+import { acquireInstanceLock } from './core/instanceLock.ts';
 import { logger, sanitize } from './core/logger.ts';
 import { errorMessage } from './core/util.ts';
+
+// przed czymkolwiek, co dotyka bazy i kolejki zleceń — druga kopia na tych samych danych wykonałaby te same zlecenia
+try {
+  acquireInstanceLock(path.join(env.dataDir, 'soldesk.lock'));
+} catch (err) {
+  // console.error — logger pisze do pliku asynchronicznie i komunikat zginąłby przy natychmiastowym wyjściu
+  console.error(`[SolDesk] ${errorMessage(err)}`);
+  process.exit(1);
+}
 
 const ctx = createApp();
 
@@ -35,8 +46,16 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'zamykanie…');
-  const force = setTimeout(() => process.exit(1), 10_000);
+  // systemd daje 30 s (TimeoutStopSec) — do 22 s czekamy na trwające callouty, potem zwykłe zamykanie (do 28 s łącznie)
+  const force = setTimeout(() => process.exit(1), 28_000);
   force.unref();
+  try {
+    const t0 = Date.now();
+    const idle = await ctx.calloutAuto.drain(22_000);
+    logger.info({ ms: Date.now() - t0, idle }, idle ? 'zamykanie: trwające callouty dokończone' : 'zamykanie: callout dalej trwa — przerywam');
+  } catch (err) {
+    logger.warn({ err: errorMessage(err) }, 'zamykanie: czekanie na callouty nie wyszło');
+  }
   try {
     stopServices(ctx);
     await app.close();

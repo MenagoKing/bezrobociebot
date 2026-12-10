@@ -1,14 +1,18 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { SCREEN_KEY, api, myScreen } from './api.ts';
 import { Toasts } from './components/ui.tsx';
+import type { SessionStats } from '../../shared/types.ts';
+import { fmtPct, fmtSol, fmtUsd } from './format.ts';
 import { Account } from './pages/Account.tsx';
 import { Callout } from './pages/Callout.tsx';
+import { Funds } from './pages/Funds.tsx';
 import { Positions } from './pages/Positions.tsx';
 import { Session } from './pages/Session.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Strategy } from './pages/Strategy.tsx';
 import { connectStream, disconnectStream, loadState, useStore } from './store.ts';
 
-type Page = 'session' | 'strategy' | 'account' | 'positions' | 'callout' | 'settings';
+type Page = 'session' | 'overview' | 'strategy' | 'account' | 'positions' | 'callout' | 'settings';
 
 /** Ikony menu bocznego — jednolite SVG w kolorze tekstu. */
 const navIcon = (children: ReactNode) => (
@@ -19,6 +23,17 @@ const navIcon = (children: ReactNode) => (
 
 const NAV: [Page, ReactNode, string][] = [
   ['session', navIcon(<path d="M7 4.5v15l12-7.5z" fill="currentColor" />), 'Start'],
+  [
+    'overview',
+    navIcon(
+      <>
+        {/* wykres kołowy — podział środków */}
+        <path d="M21 12a9 9 0 1 1-9-9v9z" />
+        <path d="M15 3.5A9 9 0 0 1 20.5 9H15z" />
+      </>,
+    ),
+    'Overview',
+  ],
   [
     'account',
     navIcon(
@@ -88,22 +103,119 @@ function usePage(): [Page, (p: Page) => void] {
   return [page, (p) => (window.location.hash = p)];
 }
 
+/** Suma sald SOL wszystkich portfeli handlowych (włączonych i wyłączonych); null = brak portfeli. */
+function useTotalBalance(): { sol: number; usd: number; count: number; partial: boolean } | null {
+  const extra = useStore((s) => s.wallet.extra);
+  const solUsd = useStore((s) => s.wallet.solUsd);
+  const wallets = extra.filter((w) => w.kind === 'solana');
+  if (!wallets.length) return null;
+  const known = wallets.filter((w) => w.nativeBalance !== null);
+  const sol = known.reduce((sum, w) => sum + (w.nativeBalance ?? 0), 0);
+  return { sol, usd: sol * solUsd, count: wallets.length, partial: known.length < wallets.length };
+}
+
+/**
+ * „Mój ekran” — tylko na serwerze z kilkoma ekranami (każda osoba ma swój, z własnym kursorem). Okna logowania kont
+ * otwierają się na ekranie osoby, która kliknęła; podgląd ekranu n: noVNC na porcie 6079+n (przez tunel SSH ze skrótu).
+ */
+function ScreenPicker() {
+  const [screens, setScreens] = useState<number[]>([]);
+  const [mine, setMine] = useState<number | null>(myScreen);
+  useEffect(() => {
+    api
+      .get<{ screens: number[] }>('/api/callout/screens')
+      .then((r) => setScreens(r.screens))
+      .catch(() => setScreens([]));
+  }, []);
+  if (screens.length < 2) return null;
+  const choose = (n: number | null) => {
+    if (n) localStorage.setItem(SCREEN_KEY, String(n));
+    else localStorage.removeItem(SCREEN_KEY);
+    setMine(n);
+  };
+  const viewer = mine ? `${window.location.protocol}//${window.location.hostname}:${6079 + mine}/vnc.html?autoconnect=true&resize=scale&reconnect=true` : null;
+  return (
+    <span className="row" style={{ gap: 8, flexWrap: 'nowrap' }} title="Okna logowania kont, które otworzysz, pojawią się na tym ekranie serwera">
+      <span className={mine ? 'muted' : 'warn-text'}>{mine ? 'Mój ekran' : 'Wybierz swój ekran'}</span>
+      <select value={mine ?? ''} onChange={(e) => choose(e.target.value ? Number(e.target.value) : null)} aria-label="Mój ekran serwera">
+        {!mine && <option value="">—</option>}
+        {screens.map((n) => (
+          <option key={n} value={n}>
+            Ekran {n}
+          </option>
+        ))}
+      </select>
+      {viewer && (
+        <a className="btn btn-ghost btn-sm" href={viewer} target="_blank" rel="noreferrer">
+          Otwórz ekran ↗
+        </a>
+      )}
+    </span>
+  );
+}
+
+/** Na żywo (co ~5 s z serwera): ile $ siedzi teraz w otwartych pozycjach i ile sesja zarobiła/straciła. */
+function LiveStats({ stats }: { stats: SessionStats }) {
+  const sym = stats.nativeSymbol ?? 'SOL';
+  const est = stats.balanceKnown === false ? ' (szacunek — saldo któregoś portfela nieznane)' : '';
+  const tone = (v: number) => (v > 0 ? 'pos' : v < 0 ? 'neg' : 'muted');
+  return (
+    <>
+      <span
+        className="topbar-balance"
+        title={`Aktualna wartość ${stats.openPositions} otwartych pozycji (${fmtSol(stats.positionsValue.sol, false, sym)}). Niezrealizowany wynik: ${fmtUsd(stats.unrealizedPnl.usd, true)}.`}
+      >
+        <span className="muted">W obiegu</span> <b className="mono">{fmtUsd(stats.positionsValue.usd)}</b>
+        <span className="muted"> · {stats.openPositions} poz.</span>
+      </span>
+      <span
+        className="topbar-balance"
+        title={`Wynik sesji od startu${est}: zrealizowany ${fmtUsd(stats.realizedPnl.usd, true)}, niezrealizowany ${fmtUsd(stats.unrealizedPnl.usd, true)}, koszty ${fmtUsd(stats.totalCosts.usd)}. Kapitał: ${fmtUsd(stats.startCapital.usd)} → ${fmtUsd(stats.currentCapital.usd)}.`}
+      >
+        <span className="muted">Wynik sesji</span>{' '}
+        <b className={`mono ${tone(stats.totalPnl.usd)}`}>{fmtUsd(stats.totalPnl.usd, true)}</b>
+        <span className={`mono ${tone(stats.pnlPct)}`}> ({fmtPct(stats.pnlPct)})</span>
+        {est && <span className="warn-text"> *</span>}
+      </span>
+    </>
+  );
+}
+
 function TopBar() {
   const session = useStore((s) => s.session);
   const connected = useStore((s) => s.connected);
+  const total = useTotalBalance();
+  const stats = useStore((s) => s.stats);
   return (
     <header className="topbar">
+      <ScreenPicker />
+      {total && (
+        <span
+          className="topbar-balance"
+          title={`Suma sald wszystkich portfeli handlowych (${total.count})${total.partial ? ' — części sald nie udało się jeszcze odczytać' : ''}`}
+        >
+          <span className="muted">Saldo</span> <b className="mono">{fmtSol(total.sol)}</b>
+          {total.usd > 0 && <span className="muted mono"> · {fmtUsd(total.usd)}</span>}
+          {total.partial && <span className="warn-text"> *</span>}
+        </span>
+      )}
+      {stats && <LiveStats stats={stats} />}
       <span className="grow" />
-      {/* LIVE = otwarta sesja, OFFLINE = brak sesji; utrata połączenia z serwerem ma pierwszeństwo */}
+      {/* LIVE = otwarta sesja na prawdziwych środkach, PAPER = symulacja, OFFLINE = brak sesji; utrata połączenia ma pierwszeństwo */}
       {!connected ? (
         <span className="badge b-red" title="Brak połączenia z serwerem — ponawianie">
           <span className="dot pulse" />
           BRAK POŁĄCZENIA
         </span>
-      ) : session ? (
-        <span className="badge b-green" title="Sesja jest otwarta">
+      ) : session?.mode === 'live' ? (
+        <span className="badge b-green" title="Sesja live — bot handluje prawdziwymi środkami">
           <span className="dot pulse" />
           LIVE
+        </span>
+      ) : session ? (
+        <span className="badge b-blue" title="Sesja paper — symulacja, bez prawdziwych transakcji">
+          <span className="dot pulse" />
+          PAPER
         </span>
       ) : (
         <span className="badge b-gray" title="Brak otwartej sesji">
@@ -123,6 +235,7 @@ function Shell() {
   const version = useStore((s) => s.meta.version);
   const pages: Record<Page, ReactNode> = {
     session: <Session />,
+    overview: <Funds />,
     strategy: <Strategy />,
     account: <Account />,
     positions: <Positions />,

@@ -1,4 +1,12 @@
-import { fetchJson } from '../core/util.ts';
+import { errorMessage, fetchJson, RetryableError } from '../core/util.ts';
+
+/** Po HTTP 429 z LI.FI: do tej chwili nowe zakupy nie pytają o wycenę — limit zostaje na sprzedaż otwartych pozycji. */
+let rateLimitedUntil = 0;
+const RATE_LIMIT_PAUSE_MS = 120_000;
+/** Ile ms zostało do końca pauzy zakupów po HTTP 429 (0 = brak pauzy). */
+export function lifiRateLimitedMs(now = Date.now()): number {
+  return Math.max(0, rateLimitedUntil - now);
+}
 
 export interface LifiQuote {
   tool?: string;
@@ -20,11 +28,66 @@ export async function lifiQuote(
     fromAmount: p.amount.toString(),
     fromAddress: p.from,
     slippage: String(p.slippage),
+    allowPriceImpact: 'true',
   });
-  return fetchJson<LifiQuote>(`${baseUrl.replace(/\/$/, '')}/quote?${q}`, {
-    headers: apiKey ? { 'x-lifi-api-key': apiKey } : {},
-    timeoutMs: 20_000,
+  try {
+    return await fetchJson<LifiQuote>(`${baseUrl.replace(/\/$/, '')}/quote?${q}`, {
+      headers: apiKey ? { 'x-lifi-api-key': apiKey } : {},
+      timeoutMs: 20_000,
+    });
+  } catch (err) {
+    const msg = errorMessage(err);
+    const impact = /Price impact of ([\d.]+)%/.exec(msg);
+    if (impact) throw new Error(`LI.FI: brak trasy — zamiana straciłaby ${Number(impact[1]).toFixed(0)}% wartości (token prawie bez płynności)`);
+    if (/No available quotes/.test(msg)) throw new Error('LI.FI: brak dostępnej trasy wymiany dla tego tokena');
+    if (!/HTTP 429/.test(msg)) throw err;
+    rateLimitedUntil = Date.now() + RATE_LIMIT_PAUSE_MS;
+    throw new RetryableError(
+      apiKey
+        ? 'LI.FI: limit zapytań klucza API (HTTP 429) — za dużo transakcji na minutę'
+        : 'LI.FI: limit zapytań bez klucza API (HTTP 429, 200 zapytań na 2 h z jednego IP) — dodaj darmowy klucz LI.FI w Konta → Sekrety',
+    );
+  }
+}
+
+/** Identyfikator Solany w LI.FI. */
+export const LIFI_SOLANA_CHAIN = '1151111081099710';
+
+/**
+ * Wycena przelewu między sieciami: waluta natywna sieci EVM → token na Solanie (np. BNB → USDC), wysyłany na
+ * `toAddress` (adres Solany). Transakcję podpisuje się w sieci źródłowej.
+ */
+export async function lifiBridgeQuote(
+  baseUrl: string,
+  apiKey: string | null,
+  p: { chainId: number; fromToken: string; toToken: string; amount: bigint; from: string; toAddress: string; slippage: number },
+): Promise<LifiQuote> {
+  const q = new URLSearchParams({
+    fromChain: String(p.chainId),
+    toChain: LIFI_SOLANA_CHAIN,
+    fromToken: p.fromToken,
+    toToken: p.toToken,
+    fromAmount: p.amount.toString(),
+    fromAddress: p.from,
+    toAddress: p.toAddress,
+    slippage: String(p.slippage),
   });
+  try {
+    return await fetchJson<LifiQuote>(`${baseUrl.replace(/\/$/, '')}/quote?${q}`, {
+      headers: apiKey ? { 'x-lifi-api-key': apiKey } : {},
+      timeoutMs: 30_000,
+    });
+  } catch (err) {
+    const msg = errorMessage(err);
+    if (/No available quotes/.test(msg)) throw new Error('LI.FI: brak trasy przelewu na Solanę (kwota może być za mała)');
+    if (/HTTP 429/.test(msg)) throw new Error('LI.FI: limit zapytań (HTTP 429) — przelew na Solanę nie wyszedł');
+    throw err;
+  }
+}
+
+/** Czy błąd z `lifiQuote` to brak trasy (price impact za duży / brak płynności) — wtedy warto spróbować zamiany wprost przez DEX. */
+export function isNoRouteError(err: unknown): boolean {
+  return /brak (dostępnej )?trasy/i.test(errorMessage(err));
 }
 
 /**

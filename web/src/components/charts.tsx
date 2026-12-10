@@ -85,7 +85,8 @@ export function CandleChart({ candles, height = 400, seconds = false }: { candle
       if (prev.count === 0 && candles.length) chart.current?.timeScale().fitContent();
     }
     shown.current = { first, count: candles.length };
-  }, [candles]);
+    // height/seconds: wykres tworzony od nowa (efekt wyżej) — wtedy pełne wczytanie świec
+  }, [candles, height, seconds]);
 
   return <div ref={box} className="chart-box" style={{ height }} />;
 }
@@ -189,7 +190,7 @@ export function TimeframeChart({ address, baseCandles, baseTf, height, empty }: 
             </button>
           ))}
         </div>
-        {problem ? <span className="small chart-retry">{problem} — ponawiam…</span> : <span className="small faint">{note}</span>}
+        {problem ? <span className="small chart-retry">{problem} — ponawiam…</span> : <span className="small faint chart-note">{note}</span>}
       </div>
       {candles === null ? (
         <div className="empty" style={{ height, display: 'grid', placeItems: 'center' }}>
@@ -216,7 +217,7 @@ export function EquityChart({ points, height = 240 }: { points: EquityPoint[]; h
     if (!box.current) return;
     const c = createChart(box.current, { ...baseOptions(), timeScale: { borderColor: '#1d2531', timeVisible: true, secondsVisible: true } });
     series.current = c.addSeries(AreaSeries, {
-      lineColor: '#8b6cff',
+      lineColor: '#d6b25e',
       topColor: 'rgba(139,108,255,0.35)',
       bottomColor: 'rgba(139,108,255,0.02)',
       lineWidth: 2,

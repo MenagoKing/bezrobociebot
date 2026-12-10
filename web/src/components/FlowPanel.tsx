@@ -1,29 +1,8 @@
-import type { MarketSnapshot } from '../../../shared/types.ts';
-import { fmtAgo, fmtCompact, shortAddr } from '../format.ts';
+import { fmtAgo, shortAddr } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Badge, Panel, useNow } from './ui.tsx';
 
-/** „1 transakcja”, „3 transakcje”, „5 transakcji”. */
-const txWord = (n: number) => `${n} ${n === 1 ? 'transakcja' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'transakcje' : 'transakcji'}`;
-
 const usd = (v: number) => `${v.toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
-
-/** Poniżej tego ruchu (DexScreener, ostatnie 5 min) token jest za cichy, żeby Kontra miała na co reagować. */
-const QUIET_TOKEN_TXNS_5M = 10;
-const QUIET_TOKEN_VOLUME_5M = 100;
-
-/** Ostrzeżenie przed tokenem bez ruchu — przed startem Kontry i w trakcie sesji. */
-export function QuietTokenWarning({ snapshot, className = '' }: { snapshot: MarketSnapshot | null | undefined; className?: string }) {
-  if (!snapshot) return null;
-  const txns = snapshot.buys5m + snapshot.sells5m;
-  if (txns >= QUIET_TOKEN_TXNS_5M && snapshot.volume5mUsd >= QUIET_TOKEN_VOLUME_5M) return null;
-  return (
-    <div className={`warn-box small ${className}`}>
-      <b>Ten token jest bardzo cichy:</b> {fmtCompact(snapshot.volume5mUsd)} $ obrotu i {txWord(txns)} w ostatnich 5 min. Kontra reaguje na ruch innych — tu bot może długo nic nie robić. Tryb cichego rynku obniży progi,
-      ale ruchu nie stworzy; lepiej wybrać token z większym obrotem.
-    </div>
-  );
-}
 
 /**
  * Taktyka Kontra: co bot widzi na rynku. Fala sprzedaży/kupna w oknie obserwacji (wszystkie transakcje, też z Twoich portfeli;
@@ -32,7 +11,6 @@ export function QuietTokenWarning({ snapshot, className = '' }: { snapshot: Mark
 export function FlowPanel() {
   const trading = useStore((s) => s.settings.trading);
   const trades = useStore((s) => s.market.flow) ?? [];
-  const snapshot = useStore((s) => s.market.snapshot);
   const flow = useStore((s) => s.bot.flow);
   const now = useNow(1000);
   if (trading.entryMode !== 'counterflow') return null;
@@ -46,7 +24,6 @@ export function FlowPanel() {
   const countedFrom = Math.max(now - windowSec * 1000, flow?.consumedTs ?? 0);
   const list = trades.slice(-14).reverse();
   const streak = flow?.streak;
-  const quietMin = Math.round(trading.flowQuietWindowSeconds / 60);
   const flowUsd = (flow?.sellUsd ?? 0) + (flow?.buyUsd ?? 0);
   const sellShare = flowUsd > 0 ? ((flow?.sellUsd ?? 0) / flowUsd) * 100 : 50;
   const maxLog = Math.max(1, ...list.map((t) => Math.log10(1 + t.usd)));
@@ -55,19 +32,12 @@ export function FlowPanel() {
     <Panel
       title="Przepływ transakcji"
       actions={
-        <span className="small faint">
-          {quiet && <Badge tone="amber">Cichy rynek</Badge>} transakcje ≥{minUsd} $ · okno {windowSec} s
+        <span className="small faint" title={`Bot liczy transakcje od ${minUsd} $ z ostatnich ${windowSec} s; reaguje po ${need} z rzędu albo przy przewadze ×${trading.flowDominanceMax > trading.flowDominance ? `${trading.flowDominance}–${trading.flowDominanceMax}` : trading.flowDominance}`}>
+          {quiet && <Badge tone="amber">Cichy rynek</Badge>} ≥{minUsd} $ · {windowSec} s
         </span>
       }
       flush
     >
-      <QuietTokenWarning snapshot={snapshot} className="flush" />
-      {quiet && flow && (
-        <div className="flow-quiet small">
-          <b>Tryb cichego rynku:</b> tylko {txWord(flow.activity ?? 0)} ≥{trading.flowMinTradeUsd} $ w {quietMin} min (próg {trading.flowQuietBelowTrades}). Bot liczy teraz transakcje od {minUsd} $, reaguje po {need} z
-          rzędu w oknie {Math.round(windowSec / 60)} min i bierze mniejszy zysk (TP maks. 12%). Gdy ruch wróci, progi wrócą do normy.
-        </div>
-      )}
       <div className="fl-top">
         <div className="fl-meter">
           <div className="fl-sides">
@@ -117,13 +87,10 @@ export function FlowPanel() {
                 <span className="muted">brak</span>
               )}
             </span>
-            <span className="small faint fl-rule">
-              reakcja od {need} z rzędu albo przewagi ×{trading.flowDominanceMax > trading.flowDominance ? `${trading.flowDominance}–${trading.flowDominanceMax}` : trading.flowDominance}
-            </span>
           </div>
         </div>
         <div className="fl-levels">
-          <span className="flow-k">Cele pozycji teraz</span>
+          <span className="flow-k">Cele pozycji</span>
           <div className="fl-level">
             <span className="muted">Take profit</span>
             <b className="pos mono">{flow ? `+${flow.takeProfitPct}%` : '—'}</b>
@@ -137,9 +104,8 @@ export function FlowPanel() {
       </div>
       {list.length ? (
         <div className="fl-list">
-          <div className="fl-list-head">
+          <div className="fl-list-head" title="Przygaszone transakcje nie liczą się do sygnału (za małe albo spoza okna)">
             <span>Ostatnie transakcje</span>
-            <span className="faint">przygaszone = nie liczą się do sygnału</span>
           </div>
           {list.map((t) => (
             <div key={t.id} className={`fl-row ${t.side}${t.usd < minUsd || t.ts <= countedFrom ? ' old' : ''}${t.own ? ' own' : ''}`}>
@@ -156,9 +122,7 @@ export function FlowPanel() {
           ))}
         </div>
       ) : (
-        <div className="muted small" style={{ padding: '14px 16px' }}>
-          Czekam na transakcje z rynku (GeckoTerminal podaje je co ~30 s)…
-        </div>
+        <div className="fl-empty muted small">Czekam na transakcje z rynku…</div>
       )}
     </Panel>
   );

@@ -11,12 +11,25 @@ export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn;
 }
 
+/** Ekran serwera tej osoby („Mój ekran” na górnym pasku) — okna logowania kont otwierają się na nim. Zapamiętany w tej przeglądarce. */
+export const SCREEN_KEY = 'soldesk.screen';
+export function myScreen(): number | null {
+  try {
+    const n = Number(localStorage.getItem(SCREEN_KEY));
+    return Number.isInteger(n) && n >= 1 && n <= 9 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const screen = myScreen();
   const res = await fetch(url, {
     method,
     credentials: 'same-origin',
     headers: {
       'x-requested-with': 'soldesk',
+      ...(screen ? { 'x-soldesk-screen': String(screen) } : {}),
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import { execFileSync, spawn } from 'node:child_process';
+import { watchServer } from './watch-server.mjs';
 
 const win = process.platform === 'win32';
 
@@ -45,14 +46,15 @@ console.log(`\nSolDesk (tryb deweloperski): panel http://127.0.0.1:5173 — zmia
 console.log('Uwaga: zmiana kodu serwera restartuje go; otwarta sesja wraca wtedy jako wstrzymana.\n');
 
 const env = { ...process.env, PORT: String(port) };
-const procs = [
-  spawn(process.execPath, ['--watch', 'server/src/index.ts'], { stdio: 'inherit', env }),
-  spawn(win ? 'npm.cmd' : 'npm', ['run', 'dev', '-w', 'web'], { stdio: 'inherit', shell: win, env }),
-];
+// serwer restartuje się tylko po PRAWDZIWEJ zmianie kodu — nie `node --watch`, który na Windows restartował go
+// też przy samym odczycie pliku (antywirus, logowanie na pump.fun), zrywając zapytania z panelu (HTTP 502)
+const server = watchServer({ entry: 'server/src/index.ts', dirs: ['server/src', 'shared'], env });
+const web = spawn(win ? 'npm.cmd' : 'npm', ['run', 'dev', '-w', 'web'], { stdio: 'inherit', shell: win, env });
 const stop = () => {
-  procs.forEach((p) => p.kill());
+  server.close();
+  web.kill();
   process.exit(0);
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
-procs.forEach((p) => p.on('exit', (code) => code && stop()));
+web.on('exit', (code) => code && stop());

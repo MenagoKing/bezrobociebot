@@ -28,6 +28,9 @@ export const DEFAULT_TACTICS: TacticsConfig = {
     flowQuietTriggerCount: 2,
     flowQuietWindowSeconds: 300,
     flowIdleEnabled: true,
-    flowIdleSeconds: 30,
+    flowIdleSeconds: 120,
+    volumeTargetEnabled: false,
+    volumeTargetUsd: 100000,
+    volumeTargetMaxSlippagePct: 0.5,
   },
 };

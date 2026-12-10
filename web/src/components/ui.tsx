@@ -1,15 +1,83 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { BOT_STATE_LABELS, SCENARIO_LABELS, type BotState, type Scenario, type SessionStatus } from '../../../shared/types.ts';
 import { toast, useStore } from '../store.ts';
 
-/** Duży nagłówek strony z ikoną — ten sam wygląd co sekcje Ustawień. */
-export function PageHeader(props: { icon: ReactNode; title: string; desc: string }) {
+/**
+ * Ikona „i” w kółku z krótką notką — zamiast dopisków małym drukiem pod polami. Notka po najechaniu albo kliknięciu,
+ * w warstwie nad stroną (nie przycina jej panel z `overflow: hidden`), dopasowana do krawędzi okna.
+ */
+export function InfoTip({ children, label = 'Informacja' }: { children: ReactNode; label?: string }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; below: boolean } | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const show = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    const below = r.top < 160;
+    setPos({ top: below ? r.bottom + 8 : r.top - 8, left: Math.min(Math.max(r.left + r.width / 2, 170), window.innerWidth - 170), below });
+  };
+  const hide = () => !pinned && setPos(null);
+  useEffect(() => {
+    if (!pinned) return;
+    const close = () => {
+      setPinned(false);
+      setPos(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [pinned]);
+  return (
+    <>
+      <button
+        ref={ref}
+        type="button"
+        className="info-tip"
+        aria-label={label}
+        onMouseEnter={show}
+        onMouseLeave={hide}
+        onFocus={show}
+        onBlur={hide}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          if (pinned) {
+            setPinned(false);
+            setPos(null);
+          } else {
+            show();
+            setPinned(true);
+          }
+        }}
+      >
+        i
+      </button>
+      {pos &&
+        createPortal(
+          <div role="tooltip" className={`info-tip-pop${pos.below ? ' below' : ''}`} style={{ top: pos.top, left: pos.left }} onPointerDown={(e) => e.stopPropagation()}>
+            {children}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** Duży nagłówek strony z ikoną — opis strony pod „i” obok tytułu (bez dopisku pod spodem). */
+export function PageHeader(props: { icon: ReactNode; title: string; desc: ReactNode }) {
   return (
     <header className="settings-head">
       <span className="settings-head-ico">{props.icon}</span>
       <div>
-        <h1 className="settings-title">{props.title}</h1>
-        <div className="page-sub">{props.desc}</div>
+        <h1 className="settings-title">
+          {props.title}
+          {props.desc && <InfoTip label={`O stronie ${props.title}`}>{props.desc}</InfoTip>}
+        </h1>
       </div>
     </header>
   );
@@ -44,12 +112,15 @@ export const PageIcons = {
   ),
 };
 
-export function Panel(props: { title?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; className?: string }) {
+export function Panel(props: { title?: ReactNode; info?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; className?: string }) {
   return (
     <section className={`panel ${props.className ?? ''}`}>
       {(props.title || props.actions) && (
         <div className="panel-head">
-          <div className="panel-title">{props.title}</div>
+          <div className="panel-title">
+            {props.title}
+            {props.info && <InfoTip>{props.info}</InfoTip>}
+          </div>
           {props.actions && <div className="row">{props.actions}</div>}
         </div>
       )}
@@ -111,7 +182,7 @@ export const SCENARIO_COLOR: Record<Scenario, string> = {
   AGGRESSIVE_GROWTH: '#19c37d',
   MODERATE_GROWTH: '#5fd39b',
   VOLATILE_GROWTH: '#2dd4e8',
-  BASE_BUILDING: '#8b6cff',
+  BASE_BUILDING: '#d6b25e',
   STABLE_MARKET: '#7f8b9c',
   HIGH_VOLATILITY: '#f3b23a',
   DOWNTREND: '#f0454f',
@@ -226,6 +297,68 @@ export function ConfirmModal(props: {
     >
       {props.children}
     </Modal>
+  );
+}
+
+const Chevron = () => (
+  <svg className="dd-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+    <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Lista rozwijana w stylu panelu (natywnego <select> nie da się ostylować — rozwinięta lista wygląda jak z systemu). */
+export function Dropdown<T extends string>(props: {
+  value: T;
+  options: { value: T; label: string; icon?: ReactNode }[];
+  onChange: (v: T) => void;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const cur = props.options.find((o) => o.value === props.value) ?? props.options[0]!;
+  return (
+    <div className={`dd${open ? ' open' : ''}${props.value !== props.options[0]?.value ? ' active' : ''}`} ref={ref}>
+      <button type="button" className="dd-btn" aria-haspopup="listbox" aria-expanded={open} aria-label={props.ariaLabel} onClick={() => setOpen((o) => !o)}>
+        {cur.icon}
+        <span>{cur.label}</span>
+        <Chevron />
+      </button>
+      {open && (
+        <div className="dd-menu" role="listbox" aria-label={props.ariaLabel}>
+          {props.options.map((o) => (
+            <button
+              type="button"
+              role="option"
+              aria-selected={o.value === props.value}
+              key={o.value}
+              className={`dd-item${o.value === props.value ? ' on' : ''}`}
+              onClick={() => {
+                props.onChange(o.value);
+                setOpen(false);
+              }}
+            >
+              {o.icon ?? <span className="dd-ico-empty" />}
+              <span>{o.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -3,3 +3,5 @@ web/dist/
 data/
 .env
 *.log
+# ciasteczka zalogowanych sesji (np. fomo.family) — nigdy do repozytorium
+server/fomo_cookies.json

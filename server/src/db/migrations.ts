@@ -244,4 +244,97 @@ export const MIGRATIONS: string[] = [
     updated_at INTEGER NOT NULL
   );
   `,
+  // 8: rozstrzyganie transakcji o niepewnym wyniku — nonce (EVM) / ważność blockhasha (Solana) i okno ponownego sprawdzania
+  `
+  ALTER TABLE orders ADD COLUMN tx_meta TEXT;
+  ALTER TABLE orders ADD COLUMN recheck_until INTEGER;
+  CREATE INDEX idx_orders_recheck ON orders(recheck_until) WHERE recheck_until IS NOT NULL;
+  `,
+  // 9: nazwa i platforma portfela (wcześniej tylko w localStorage przeglądarki — ginęły przy zmianie adresu panelu); klucz = adres małymi literami
+  `
+  CREATE TABLE wallet_meta (
+    address TEXT PRIMARY KEY,
+    name TEXT,
+    source TEXT,
+    updated_at INTEGER NOT NULL
+  );
+  `,
+  // 10: koniec osobnych „botów” — panel ma tylko portfele handlowe. Aktywny bot Solany staje się włączonym portfelem
+  //     handlowym, a boty w rezerwie (archiwum) — wyłączonymi. Zaszyfrowany klucz przechodzi bez zmian (AAD to w obu
+  //     tabelach 'wallet_private_key'). Otwarte pozycje i niezakończone zlecenia live z portfela głównego (id 0)
+  //     dostają id nowego portfela, żeby sprzedaż nadal szła z właściwego klucza. Portfele EVM zostają bez zmian.
+  `
+  INSERT INTO trading_wallets (kind, label, address, ciphertext, enabled, created_at)
+  SELECT 'solana', COALESCE(substr((SELECT m.name FROM wallet_meta m WHERE m.address = lower(a.wallet_address)), 1, 40), 'Bot'),
+         a.wallet_address, s.ciphertext, 1, s.updated_at
+    FROM account a JOIN secrets s ON s.name = 'wallet_private_key'
+   WHERE a.id = 1 AND a.wallet_address <> ''
+     AND NOT EXISTS (SELECT 1 FROM trading_wallets t WHERE t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address));
+
+  UPDATE positions
+     SET wallet_id = (SELECT t.id FROM trading_wallets t JOIN account a ON a.id = 1 WHERE t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address))
+   WHERE wallet_id = 0 AND status = 'open'
+     AND session_id IN (SELECT id FROM sessions WHERE mode = 'live' AND chain = 'solana')
+     AND EXISTS (SELECT 1 FROM secrets WHERE name = 'wallet_private_key')
+     AND EXISTS (SELECT 1 FROM trading_wallets t JOIN account a ON a.id = 1 WHERE a.wallet_address <> '' AND t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address));
+
+  UPDATE orders
+     SET wallet_id = (SELECT t.id FROM trading_wallets t JOIN account a ON a.id = 1 WHERE t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address))
+   WHERE wallet_id = 0 AND (status IN ('pending', 'executing') OR recheck_until IS NOT NULL)
+     AND session_id IN (SELECT id FROM sessions WHERE mode = 'live' AND chain = 'solana')
+     AND EXISTS (SELECT 1 FROM secrets WHERE name = 'wallet_private_key')
+     AND EXISTS (SELECT 1 FROM trading_wallets t JOIN account a ON a.id = 1 WHERE a.wallet_address <> '' AND t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address));
+
+  DELETE FROM secrets
+   WHERE name = 'wallet_private_key'
+     AND EXISTS (SELECT 1 FROM trading_wallets t JOIN account a ON a.id = 1 WHERE a.wallet_address <> '' AND t.kind = 'solana' AND lower(t.address) = lower(a.wallet_address));
+  UPDATE account SET wallet_address = '' WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM secrets WHERE name = 'wallet_private_key');
+
+  INSERT INTO trading_wallets (kind, label, address, ciphertext, enabled, created_at)
+  SELECT 'solana', COALESCE(substr((SELECT m.name FROM wallet_meta m WHERE m.address = lower(w.address)), 1, 40), 'Bot (rezerwa)'),
+         w.address, w.ciphertext, 0, w.archived_at
+    FROM wallet_archive w
+   WHERE w.kind = 'solana' AND w.address NOT LIKE '(%'
+     AND w.id = (SELECT max(w2.id) FROM wallet_archive w2 WHERE w2.kind = 'solana' AND lower(w2.address) = lower(w.address))
+     AND NOT EXISTS (SELECT 1 FROM trading_wallets t WHERE t.kind = 'solana' AND lower(t.address) = lower(w.address))
+   ORDER BY w.archived_at, w.id;
+  DELETE FROM wallet_archive
+   WHERE kind = 'solana'
+     AND EXISTS (SELECT 1 FROM trading_wallets t WHERE t.kind = 'solana' AND lower(t.address) = lower(wallet_archive.address));
+  `,
+  // nazwa użytkownika fomo przy portfelu — do linku fomo.family/<nazwa>
+  `
+  ALTER TABLE wallet_meta ADD COLUMN fomo_user TEXT;
+  `,
+  // pusta migracja: numer zajęty przez usuniętą funkcję — część baz ma już tę wersję, więc nie usuwać
+  `
+  SELECT 1;
+  `,
+  // poziom portfela handlowego: zwykły (małe kwoty) albo premium (własne, większe kwoty i limity — Ustawienia → Handel)
+  `
+  ALTER TABLE trading_wallets ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard';
+  `,
+  // sesja handluje portfelami jednego poziomu (zwykłe albo premium) — z nich też idą callouty
+  `
+  ALTER TABLE sessions ADD COLUMN wallet_tier TEXT NOT NULL DEFAULT 'standard';
+  `,
+  // sekcje szablonów i zdjęć calloutów: dotychczasowe szablony to sekcja 1; bot losuje z aktywnej (meta callout.section)
+  `
+  CREATE TABLE callout_sections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  INSERT INTO callout_sections (id, name, created_at) VALUES (1, 'Sekcja 1', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+  ALTER TABLE callout_snippets ADD COLUMN section_id INTEGER NOT NULL DEFAULT 1;
+  CREATE INDEX idx_callout_snippets_section ON callout_snippets(section_id);
+  `,
+  // jakość wykonania transakcji live: wycena Jupitera vs faktycznie uzyskana kwota (JSON ExecQuality)
+  `
+  ALTER TABLE trades ADD COLUMN exec_json TEXT;
+  `,
+  // grupa portfela w obrębie platformy (np. 'generated' = konta pump.fun wygenerowane hurtowo w panelu — osobna podzakładka)
+  `
+  ALTER TABLE wallet_meta ADD COLUMN wallet_group TEXT;
+  `,
 ];

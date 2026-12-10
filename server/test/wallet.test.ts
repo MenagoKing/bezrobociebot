@@ -11,8 +11,8 @@ const EVM_ADDR = '0x2c7536E3605D9C16a7a3D7b1898e529396a65c23';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-wallet-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
-after(() => {
-  stopServices(ctx);
+after(async () => {
+  await stopServices(ctx);
   ctx.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

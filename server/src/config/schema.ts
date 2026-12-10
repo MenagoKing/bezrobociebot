@@ -40,7 +40,10 @@ export const tradingSchema = z
     flowQuietWindowSeconds: z.number().int().min(5).max(3600),
     flowIdleEnabled: z.boolean(),
     flowIdleSeconds: z.number().int().min(5).max(3600),
-    maxOpenPositions: z.number().int().min(1).max(50),
+    volumeTargetEnabled: z.boolean().optional(),
+    volumeTargetUsd: z.number().min(0).max(100_000_000).optional(),
+    volumeTargetMaxSlippagePct: z.number().min(0).max(100).optional(),
+    maxOpenPositions: z.number().int().min(1).max(100_000),
     maxPositionsPerWallet: z.number().int().min(0).max(50),
     buyCooldownSeconds: z.number().int().min(0).max(86_400),
     buyCooldownMaxSeconds: z.number().int().min(0).max(86_400),
@@ -83,6 +86,7 @@ export const tradingSchema = z
     positionSizeMultiplierLowVol: z.number().min(0).max(10).optional(),
 
     staggerDelayMultiplier: z.number().min(0).max(10).optional(),
+    botPower: z.number().int().min(25).max(300).optional(),
 
     backtestCapitalFraction: z.number().min(0).max(1).optional(),
   })
@@ -148,6 +152,8 @@ export const systemSchema = z.object({
   resumeAfterRestart: z.boolean(),
   backupIntervalHours: z.number().min(0).max(168),
   backupKeep: z.number().int().min(1).max(365),
+  /** Ile zleceń (różne portfele) może wykonywać się naraz — ochrona przed zalaniem RPC przy wielu portfelach. */
+  maxConcurrentOrders: z.number().int().min(1).max(1_000_000),
 });
 
 const evmAddress = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'Nieprawidłowy adres kontraktu (0x…)');
@@ -164,6 +170,7 @@ export const evmChainSchema = z.object({
   nativePriceRef: z.string().regex(/^[a-z0-9-]+:0x[0-9a-fA-F]{40}$/, 'Format: siec:0xadres (np. ethereum:0xC02a…)'),
   routerAllowlist: z.array(evmAddress).max(20),
   paperGasFeeNative: z.number().min(0).max(1),
+  paperPlatformFeePct: z.number().min(0).max(10).optional(),
   gasReserveNative: z.number().min(0).max(10),
   simulatedNativeUsd: z.number().min(0.01).max(1_000_000),
 });
@@ -206,6 +213,9 @@ const tacticSetSchema = z
     flowQuietWindowSeconds: z.number().int().min(5).max(3600),
     flowIdleEnabled: z.boolean(),
     flowIdleSeconds: z.number().int().min(5).max(3600),
+    volumeTargetEnabled: z.boolean().optional(),
+    volumeTargetUsd: z.number().min(0).max(100_000_000).optional(),
+    volumeTargetMaxSlippagePct: z.number().min(0).max(100).optional(),
   })
   .refine((v) => v.maxHoldSeconds === 0 || v.maxHoldSeconds >= v.minHoldSeconds, {
     message: 'Maks. czas trzymania musi być ≥ minimalnego (lub 0)',
@@ -223,6 +233,22 @@ const tacticSetSchema = z
 /** Taktyki Playzone — edytowalne w zakładce „Strategia”. */
 export const tacticsSchema = z.object({ counterflow: tacticSetSchema });
 
+/** Portfele premium: własne kwoty i limity (patrz PremiumConfig). */
+export const premiumSchema = z
+  .object({
+    minTradeUsd: z.number().min(0.01).max(1_000_000),
+    maxTradeUsd: z.number().min(0.01).max(1_000_000),
+    tradeSizing: z.enum(['random', 'fixed']),
+    fixedTradeUsd: z.number().min(0.01).max(1_000_000),
+    maxOpenPositions: z.number().int().min(1).max(1000),
+    maxPositionsPerWallet: z.number().int().min(0).max(50),
+    maxDeployedUsd: z.number().min(0.01).max(100_000_000),
+  })
+  .refine((v) => v.maxTradeUsd >= v.minTradeUsd, {
+    message: 'Maksymalna kwota musi być ≥ minimalnej',
+    path: ['maxTradeUsd'],
+  });
+
 export const SECTION_SCHEMAS = {
   trading: tradingSchema,
   risk: riskSchema,
@@ -230,6 +256,7 @@ export const SECTION_SCHEMAS = {
   system: systemSchema,
   evm: evmSchema,
   tactics: tacticsSchema,
+  premium: premiumSchema,
 } satisfies Record<SettingsSection, z.ZodType>;
 
 // Wartości domyślne zgodne z założeniami projektu (pkt 5). Nie są rekomendacją inwestycyjną.
@@ -352,6 +379,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     resumeAfterRestart: false,
     backupIntervalHours: 6,
     backupKeep: 20,
+    maxConcurrentOrders: 100_000,
   },
   evm: {
     lifiBaseUrl: 'https://li.quest/v1',
@@ -427,13 +455,24 @@ export const DEFAULT_SETTINGS: AppSettings = {
         geckoNetwork: 'bsc',
         nativePriceRef: 'bsc:0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c',
         routerAllowlist: ['0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE'],
-        paperGasFeeNative: 0.00005,
+        // z wycen LI.FI (12.2026): gaz swapu ok. 0,00001–0,00004 BNB, prowizja LI.FI 0,25%
+        paperGasFeeNative: 0.00002,
+        paperPlatformFeePct: 0.25,
         gasReserveNative: 0.002,
         simulatedNativeUsd: 600,
       },
     ],
   },
   tactics: structuredClone(DEFAULT_TACTICS),
+  premium: {
+    minTradeUsd: 25,
+    maxTradeUsd: 60,
+    tradeSizing: 'random',
+    fixedTradeUsd: 30,
+    maxOpenPositions: 10,
+    maxPositionsPerWallet: 1,
+    maxDeployedUsd: 500,
+  },
 };
 
 export function formatZodError(err: z.ZodError): string {

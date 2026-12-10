@@ -1,9 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { type ExecutionMode, type MarketSnapshot, type TacticId, type TacticSet, type TradingConfig } from '../../../shared/types.ts';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { type ExecutionMode, type MarketSnapshot, type TacticId, type TacticSet, type TradingConfig, type SessionWalletTier, type WalletTier } from '../../../shared/types.ts';
 import { DEFAULT_TACTICS } from '../../../shared/tactics.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
-import { QuietTokenWarning } from './FlowPanel.tsx';
 import { ActionButton, Panel } from './ui.tsx';
 
 /**
@@ -75,6 +74,16 @@ export interface PlayzoneLaunch {
   setMode: (m: ExecutionMode) => void;
   capital: number;
   setCapital: (v: number) => void;
+  /** portfele sesji: zwykłe albo premium — z nich idzie handel i callouty */
+  walletTier: SessionWalletTier;
+  setWalletTier: (t: SessionWalletTier) => void;
+  /** liczba włączonych portfeli każdego poziomu w sieci tokena (null = lista jeszcze się wczytuje) */
+  tierCounts: Record<WalletTier, number> | null;
+  /** tylko konta jednej platformy — bot handluje (i robi callouty) wyłącznie z nich */
+  walletPlatform?: 'all' | 'pumpfun' | 'gmgn' | 'fomo';
+  setWalletPlatform?: (p: 'all' | 'pumpfun' | 'gmgn' | 'fomo') => void;
+  /** liczba włączonych portfeli wg platformy (null = lista się wczytuje) */
+  platformCounts?: Record<'all' | 'pumpfun' | 'gmgn' | 'fomo', number> | null;
   phrase: string;
   setPhrase: (v: string) => void;
   liveEnabled: boolean;
@@ -122,11 +131,15 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
   useEffect(() => {
     if (!running) setConfirmStop(false);
   }, [running]);
+  // chwila uzbrojenia: drugie kliknięcie szybszego dwukliku nie może od razu potwierdzić sprzedaży wszystkiego
+  const armedAt = useRef(0);
   const stop = async () => {
     if (!confirmStop) {
+      armedAt.current = Date.now();
       setConfirmStop(true);
       return;
     }
+    if (Date.now() - armedAt.current < 700) return;
     setConfirmStop(false);
     await api.post('/api/session/pause');
     const orders = await api.post<unknown[]>('/api/commands/sell-all');
@@ -144,8 +157,9 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
         </span>
       }
     >
-      <div className="pz-label">Wybierz taktykę</div>
-      <div className="pz-top">
+      {tactics.length > 1 && <div className="pz-label">Wybierz taktykę</div>}
+      <div className={`pz-top${tactics.length > 1 ? '' : ' solo'}`}>
+      {tactics.length > 1 && (
       <div className="pz-grid" role="radiogroup" aria-label="Taktyka bota">
         {tactics.map((t) => (
           <button key={t.id} type="button" role="radio" aria-checked={picked === t.id} disabled={stopping} className={`pz-card${picked === t.id ? ' on' : ''}`} onClick={() => setPicked(t.id)}>
@@ -159,6 +173,7 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
           </button>
         ))}
       </div>
+      )}
       <div className="pz-controls">
         <ActionButton className="pz-big pz-start" disabled={stopping || !launchReady || (running && !changed)} onClick={start}>
           <span className="pz-big-ico" aria-hidden="true">
@@ -180,8 +195,6 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
         </ActionButton>
       </div>
       </div>
-      {tactic?.set.entryMode === 'counterflow' && launch && <QuietTokenWarning snapshot={launch.snapshot} className="pz-warn" />}
-      {!active && !tactic && <div className="pz-hint small faint">Obecnie bot używa własnych ustawień z zakładki Ustawienia → Strategia.</div>}
 
       {launch && (
         <div className="pz-launch">
@@ -203,6 +216,70 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
               </button>
             </div>
           </div>
+          <div className="col" style={{ gap: 6 }}>
+            <span className="pz-label" style={{ margin: 0 }} title="Sesja handluje tylko portfelami wybranego rodzaju — z nich też losowane są konta do calloutów. „Oba”: zwykłe i premium naraz, każde z własnymi kwotami i limitami (Ustawienia → Handel / Ryzyko). Sygnały i czasy trzymania są wspólne.">
+              Portfele
+            </span>
+            <div className="seg" role="radiogroup" aria-label="Portfele sesji">
+              {(['standard', 'premium', 'all'] as const).map((t) => {
+                const counts = launch.tierCounts;
+                const count = counts ? (t === 'all' ? counts.standard + counts.premium : counts[t]) : null;
+                // „oba” ma sens dopiero, gdy są portfele obu poziomów
+                const disabled = counts ? (t === 'all' ? counts.standard === 0 || counts.premium === 0 : count === 0) : false;
+                const label = t === 'premium' ? 'Premium' : t === 'all' ? 'Oba' : 'Zwykłe';
+                return (
+                  <button
+                    key={t}
+                    role="radio"
+                    aria-checked={launch.walletTier === t}
+                    className={launch.walletTier === t ? 'on' : ''}
+                    disabled={disabled}
+                    title={
+                      disabled
+                        ? t === 'all'
+                          ? 'Potrzebne są włączone portfele zwykłe i premium w tej sieci (Konta → Portfele handlowe)'
+                          : `Brak włączonych portfeli ${t === 'premium' ? 'premium' : 'zwykłych'} w tej sieci (Konta → Portfele handlowe)`
+                        : t === 'all'
+                          ? 'Zwykłe i premium naraz — każde z własnymi kwotami i limitami'
+                          : ''
+                    }
+                    onClick={() => launch.setWalletTier(t)}
+                  >
+                    {label}
+                    {count !== null ? ` · ${count}` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {launch.setWalletPlatform && (
+            <div className="col" style={{ gap: 6 }}>
+              <span className="pz-label" style={{ margin: 0 }} title="Bot handluje tylko portfelami kont wybranej platformy (Konta → ✎ → Platforma) — z nich też idą callouty sesji. „Wszystkie”: bez ograniczenia.">
+                Platforma
+              </span>
+              <div className="seg" role="radiogroup" aria-label="Platforma kont sesji">
+                {(['all', 'pumpfun', 'gmgn', 'fomo'] as const).map((p) => {
+                  const count = launch.platformCounts ? launch.platformCounts[p] : null;
+                  const disabled = p !== 'all' && count === 0;
+                  const label = p === 'all' ? 'Wszystkie' : p === 'pumpfun' ? 'pump.fun' : p === 'gmgn' ? 'GMGN' : 'FOMO';
+                  return (
+                    <button
+                      key={p}
+                      role="radio"
+                      aria-checked={(launch.walletPlatform ?? 'all') === p}
+                      className={(launch.walletPlatform ?? 'all') === p ? 'on' : ''}
+                      disabled={disabled}
+                      title={disabled ? 'Brak włączonych portfeli tej platformy w tej sieci i rodzaju' : ''}
+                      onClick={() => launch.setWalletPlatform!(p)}
+                    >
+                      {label}
+                      {count !== null ? ` · ${count}` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {launch.mode === 'paper' && (
             <label className="field" style={{ width: 190, margin: 0 }}>
               <span className="pz-label" style={{ margin: 0 }}>
@@ -218,13 +295,8 @@ export function Playzone({ launch }: { launch?: PlayzoneLaunch }) {
       )}
       {launch?.mode === 'live' && (
         <div className="warn-box col" style={{ marginTop: 12 }}>
-          <b>Tryb live używa prawdziwych środków z Twojego portfela.</b>
           <span className="small">
-            Transakcje są nieodwracalne.{' '}
-            {launch.isSolana
-              ? 'Przy kapitale rzędu 1–2 USD opłaty (prowizja platformy, opłata sieci, rent ~0,002 SOL za konto tokena) mogą pochłonąć znaczną część kapitału. '
-              : `Sieć ${launch.chainLabel}: swap przez LI.FI z portfela EVM (waluta ${launch.nativeSymbol}). `}
-            Aby potwierdzić, wpisz: <code>{launch.confirmPhrase}</code>
+            <b>Live — prawdziwe środki.</b> Aby potwierdzić, wpisz: <code>{launch.confirmPhrase}</code>
           </span>
           <input className="mono" value={launch.phrase} onChange={(e) => launch.setPhrase(e.target.value)} placeholder={launch.confirmPhrase} />
         </div>

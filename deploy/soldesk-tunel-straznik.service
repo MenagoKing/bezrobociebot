@@ -1,0 +1,6 @@
+[Unit]
+Description=SolDesk - strażnik tunelu pump.fun (zamyka martwe połączenie na porcie 1080)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/soldesk-tunel-straznik.sh

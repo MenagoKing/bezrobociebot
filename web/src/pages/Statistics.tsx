@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { EquityPoint, Position, SessionRecord, SessionStats, Trade } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { EquityChart } from '../components/charts.tsx';
-import { DataTable, Empty, ModeBadge, Modal, Panel, SessionStatusBadge, Stat } from '../components/ui.tsx';
+import { DataTable, Empty, ModeBadge, Modal, Panel, SessionStatusBadge, Stat, Tabs } from '../components/ui.tsx';
 import { PositionsTable, TradesTable } from '../components/widgets.tsx';
 import { fmtDateTime, fmtDuration, fmtPct, fmtSol, fmtUsd, pnlClass } from '../format.ts';
 import { useStore } from '../store.ts';
@@ -16,33 +16,91 @@ interface SessionDetail {
   equity: EquityPoint[];
 }
 
+type StatItem = [string, { value: string; sub: string }, string?];
+type DetailTab = 'result' | 'trades' | 'costs';
+
+/**
+ * Statystyki sesji: na górze cztery najważniejsze liczby (wydane, transakcje, wolumen, PNL), pod nimi zakładki
+ * ze szczegółami (kapitał i wynik, transakcje, koszty i jakość wykonania).
+ */
 export function StatsGrid({ stats }: { stats: SessionStats }) {
+  const [tab, setTab] = useState<DetailTab>('result');
   const sym = stats.nativeSymbol ?? 'SOL';
   const m = (v: { sol: number; usd: number }, signed = false) => ({ value: fmtUsd(v.usd, signed), sub: fmtSol(v.sol, signed, sym) });
-  const items: [string, { value: string; sub: string }, string?][] = [
-    ['Kapitał początkowy', m(stats.startCapital)],
-    ['Kapitał aktualny', m(stats.currentCapital)],
-    ['Wynik łączny', m(stats.totalPnl, true), pnlClass(stats.totalPnl.usd)],
-    ['Wynik procentowy', { value: fmtPct(stats.pnlPct), sub: `${stats.wins} zysk. / ${stats.losses} strat.` }, pnlClass(stats.pnlPct)],
-    ['Zrealizowany PNL', m(stats.realizedPnl, true), pnlClass(stats.realizedPnl.usd)],
-    ['Niezrealizowany PNL', m(stats.unrealizedPnl, true), pnlClass(stats.unrealizedPnl.usd)],
-    ['Saldo dostępne', m(stats.balance)],
-    ['Wartość pozycji', m(stats.positionsValue)],
-    ['Prowizje platformy', m(stats.platformFees)],
-    ['Opłaty sieci', m(stats.networkFees)],
-    ...(sym === 'SOL' ? [['Rent kont tokenów', m(stats.rent)] as [string, { value: string; sub: string }]] : []),
-    ['Koszty łącznie', m(stats.totalCosts)],
-    ['Liczba zakupów', { value: String(stats.buys), sub: '' }],
-    ['Liczba sprzedaży', { value: String(stats.sells), sub: `${stats.openPositions} otwartych poz.` }],
-    ['Łączna wartość transakcji', m(stats.totalVolume)],
-    ['Średnia wartość transakcji', m(stats.avgTrade)],
-    ['Czas trwania sesji', { value: fmtDuration(stats.durationSec), sub: `${sym}/USD ${stats.solUsd.toFixed(2)}` }],
-  ];
+
+  const details: Record<DetailTab, StatItem[]> = {
+    result: [
+      ['Kapitał początkowy', m(stats.startCapital)],
+      ['Kapitał aktualny', m(stats.currentCapital)],
+      ['Zrealizowany PNL', m(stats.realizedPnl, true), pnlClass(stats.realizedPnl.usd)],
+      ['Niezrealizowany PNL', m(stats.unrealizedPnl, true), pnlClass(stats.unrealizedPnl.usd)],
+      ['Saldo dostępne', m(stats.balance)],
+      ['Wartość pozycji', m(stats.positionsValue)],
+      ['Pozycje z zyskiem / stratą', { value: `${stats.wins} / ${stats.losses}`, sub: `${stats.openPositions} otwartych` }],
+      ['Czas trwania sesji', { value: fmtDuration(stats.durationSec), sub: `${sym}/USD ${stats.solUsd.toFixed(2)}` }],
+    ],
+    trades: [
+      ['Liczba zakupów', { value: String(stats.buys), sub: '' }],
+      ['Liczba sprzedaży', { value: String(stats.sells), sub: `${stats.openPositions} otwartych poz.` }],
+      ...(stats.sellVolume ? [['Uzyskane ze sprzedaży', m(stats.sellVolume)] as StatItem] : []),
+      ['Średnia wartość transakcji', m(stats.avgTrade)],
+    ],
+    costs: [
+      ['Koszty łącznie', m(stats.totalCosts)],
+      ['Opłaty sieci', m(stats.networkFees)],
+      ...(sym === 'SOL' ? [['Rent kont tokenów', m(stats.rent)] as StatItem] : []),
+      ['Prowizje platformy', m(stats.platformFees)],
+      ...execItems(stats),
+    ],
+  };
+
   return (
-    <div className="stat-list">
-      {items.map(([label, v, cls]) => (
-        <Stat key={label} label={label} value={v.value} sub={v.sub} className={cls} />
-      ))}
+    <div className="stats-wrap">
+      <StatsHero stats={stats} />
+      <Tabs<DetailTab>
+        tabs={[
+          ['result', 'Kapitał i wynik'],
+          ['trades', 'Transakcje'],
+          ['costs', 'Koszty i wykonanie'],
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+      <div className="stat-list">
+        {details[tab].map(([label, v, cls]) => (
+          <Stat key={label} label={label} value={v.value} sub={v.sub} className={cls} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Cztery najważniejsze liczby sesji: wydane, transakcje, wolumen, PNL. */
+export function StatsHero({ stats }: { stats: SessionStats }) {
+  const sym = stats.nativeSymbol ?? 'SOL';
+  const txCount = stats.buys + stats.sells;
+  return (
+    <div className="stats-hero">
+      <HeroStat label="Wydane" value={stats.buyVolume ? fmtUsd(stats.buyVolume.usd) : '—'} sub={stats.buyVolume ? `na zakupy · ${fmtSol(stats.buyVolume.sol, false, sym)}` : 'na zakupy'} />
+      <HeroStat label="Transakcje" value={txCount.toLocaleString('pl-PL')} sub={`${stats.buys} kupna · ${stats.sells} sprzedaży`} />
+      <HeroStat label="Wolumen" value={fmtUsd(stats.totalVolume.usd)} sub={fmtSol(stats.totalVolume.sol, false, sym)} />
+      <HeroStat
+        label="PNL"
+        value={fmtUsd(stats.totalPnl.usd, true)}
+        sub={`${fmtPct(stats.pnlPct)} · ${fmtSol(stats.totalPnl.sol, true, sym)}${stats.balanceKnown === false ? ' · szacunek' : ''}`}
+        className={pnlClass(stats.totalPnl.usd)}
+        accent
+      />
+    </div>
+  );
+}
+
+function HeroStat(props: { label: string; value: string; sub: string; className?: string; accent?: boolean }) {
+  return (
+    <div className={`stats-hero-item${props.accent ? ' accent' : ''}`}>
+      <div className="stats-hero-label">{props.label}</div>
+      <div className={`stats-hero-value ${props.className ?? ''}`}>{props.value}</div>
+      <div className="stats-hero-sub">{props.sub}</div>
     </div>
   );
 }
@@ -158,4 +216,20 @@ export function Statistics() {
       {open !== null && <SessionModal id={open} onClose={() => setOpen(null)} />}
     </>
   );
+}
+
+/** Koszt obrotu: średni wynik pozycji oraz pomiar wycena Jupitera → wykonanie (transakcje live od wersji z pomiarem). */
+function execItems(stats: SessionStats): StatItem[] {
+  const e = stats.execution;
+  if (!e) return [];
+  const pct = (v: number | null, d = 2) => (v === null ? '—' : `${v.toFixed(d)}%`);
+  const out: StatItem[] = [];
+  if (e.avgRoundTripPct !== null) out.push(['Śr. wynik obrotu', { value: pct(e.avgRoundTripPct), sub: 'kupno + sprzedaż, na pozycję' }, pnlClass(e.avgRoundTripPct)]);
+  if (e.measured === 0) return out;
+  out.push(
+    ['Gorzej niż wycena', { value: pct(e.avgSlipPct), sub: `razem ${fmtUsd(-e.slipCost.usd, true)} · poślizg max ${e.slippageBps !== null ? e.slippageBps / 100 : '—'}%` }, pnlClass(-(e.avgSlipPct ?? 0))],
+    ['Opłata puli', { value: e.avgFeePct === null ? 'brak danych' : pct(e.avgFeePct), sub: e.avgFeePct === null ? 'Jupiter nie podaje opłaty tej puli' : 'z wyceny Jupitera, na transakcję' }],
+    ['Wpływ na cenę', { value: pct(e.avgImpactPct, 3), sub: `wycena → wykonanie ${e.avgQuoteToFillMs === null ? '—' : (e.avgQuoteToFillMs / 1000).toFixed(1) + ' s'} · ${e.measured} transakcji` }],
+  );
+  return out;
 }

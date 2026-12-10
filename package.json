@@ -15,6 +15,10 @@
     "dev": "node scripts/dev.mjs",
     "build": "npm run build -w web",
     "start": "node server/src/index.ts",
+    "sessions:export": "node server/src/tools/sessions.ts export",
+    "sessions:import": "node server/src/tools/sessions.ts import",
+    "sessions:clean": "node server/src/tools/sessions.ts clean",
+    "server:pack": "node scripts/pack-server.mjs",
     "test": "node --test \"server/test/*.test.ts\"",
     "typecheck": "tsc -p server/tsconfig.json && tsc -p web/tsconfig.json"
   },

@@ -82,8 +82,8 @@ test('kontrola wyceny LI.FI: sieć, nadawca, kwota, allowlista, approve, minimal
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-evm-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
-after(() => {
-  stopServices(ctx);
+after(async () => {
+  await stopServices(ctx);
   ctx.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -110,6 +110,28 @@ test('sesja paper na sieci EVM (symulator): waluta ETH, bez rentu, opłata gazu 
   const ended = await ctx.coordinator.stop({ liquidate: true });
   assert.equal(ended.status, 'stopped');
   assert.equal(ctx.repo.listOpenPositions(session.id).length, 0);
+});
+
+test('prowizja platformy w symulacji: własna dla sieci EVM (BSC 0,25%), globalna dla Solany i sieci bez ustawienia', async () => {
+  const global = ctx.settings.get().trading.paperPlatformFeePct;
+  const bscDefault = ctx.settings.get().evm.chains.find((c) => c.key === 'bsc')!;
+  assert.equal(bscDefault.paperPlatformFeePct, 0.25);
+  assert.equal(bscDefault.paperGasFeeNative, 0.00002);
+  assert.equal(ctx.chains.paperPlatformFeePct('bsc'), 0.25);
+  assert.equal(ctx.chains.paperPlatformFeePct('solana'), global);
+  assert.equal(ctx.chains.paperPlatformFeePct('robinhood'), global, 'sieć bez ustawienia → globalna');
+
+  // kupno paper na sieci z własną prowizją: opłata = 0,25% wartości, nie globalna
+  const evm = ctx.settings.get().evm;
+  ctx.settings.update('evm', { ...evm, chains: evm.chains.map((c) => (c.key === 'robinhood' ? { ...c, paperPlatformFeePct: 0.25 } : c)) });
+  await ctx.coordinator.init();
+  const session = await ctx.coordinator.startSession({ tokenAddress: TOKEN, mode: 'paper', dataSource: 'simulated', startingCapitalUsd: 5 });
+  ctx.coordinator.manualBuy(1);
+  for (let i = 0; i < 100 && ctx.repo.listOpenPositions(session.id).length === 0; i++) await sleep(50);
+  const trade = ctx.repo.listTrades({ sessionId: session.id })[0]!;
+  assert.ok(Math.abs(trade.feeSol - trade.valueSol * 0.0025) < 1e-12, `prowizja ${trade.feeSol} ≠ 0,25% z ${trade.valueSol}`);
+  await ctx.coordinator.stop({ liquidate: true });
+  ctx.settings.update('evm', evm);
 });
 
 test('portfel bota: generowanie (Solana i EVM), brak nadpisania, usuwanie klucza', async () => {

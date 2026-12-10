@@ -1,25 +1,41 @@
 import { z } from 'zod';
-import { MAIN_WALLET_ID, PLATFORMS, type AccountInfo, type TradingWallet, type WalletKind } from '../../../shared/types.ts';
+import { MAIN_WALLET_ID, PLATFORMS, type AccountInfo, type EvmPrivateRpcInfo, type TradingWallet, type WalletKind, type WalletTier } from '../../../shared/types.ts';
 import type { SettingsService } from '../config/settingsService.ts';
-import { formatZodError } from '../config/schema.ts';
+import { DEFAULT_SETTINGS, formatZodError } from '../config/schema.ts';
 import type { ErrorMonitor } from '../core/errorMonitor.ts';
-import { logger } from '../core/logger.ts';
+import { forgetSecretValue, logger, registerSecretValue } from '../core/logger.ts';
 import { UserError, errorMessage } from '../core/util.ts';
 import type { Repository } from '../db/repository.ts';
 import { isEvmAddress, isValidSolanaAddress } from '../market/provider.ts';
-import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
+import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
+import { looksLikePrivateRpc } from '../evm/evmClients.ts';
 import type { Vault } from '../security/vault.ts';
 import { base58Encode } from '../solana/base58.ts';
 import { generateSolanaSecret, keypairFromSecret, parseSecretKey, type SolanaKeypair } from '../solana/keypair.ts';
 import type { SolanaRpc } from '../solana/rpc.ts';
 
-export const SECRET_NAMES = ['wallet_private_key', 'rpc_url', 'evm_private_key', 'lifi_api_key'] as const;
+export const SECRET_NAMES = ['wallet_private_key', 'rpc_url', 'evm_private_key', 'lifi_api_key', 'jupiter_api_key'] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 export const WALLET_SECRETS: string[] = ['wallet_private_key', 'evm_private_key'];
 const WALLET_SECRET: Record<WalletKind, SecretName> = { solana: 'wallet_private_key', evm: 'evm_private_key' };
 const CHANGE_HINT = 'Aby zmienić portfel bota, użyj „Zmień portfel” w sekcji Portfel bota (stary klucz trafi do archiwum).';
 
+/** Prywatne RPC sieci EVM w sejfie: sekret o nazwie evm_rpc:<klucz sieci>. */
+const EVM_RPC_PREFIX = 'evm_rpc:';
+const CHAIN_KEY_RE = /^[a-z0-9-]{2,40}$/;
+const rpcHost = (url: string | null): string => {
+  if (!url) return '';
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+};
+
 export type WalletChangeSource = 'generate' | 'import' | 'archive';
+
+/** Najwięcej kont pump.fun naraz w jednym generowaniu hurtowym (każde konto = 2 portfele). */
+export const PUMPFUN_BATCH_MAX = 200;
 
 /** Portfel, z którego bot może handlować: główny (id 0) albo dodatkowy. */
 export interface WalletSlot {
@@ -47,6 +63,23 @@ export function parseEvmPrivateKey(input: string): `0x${string}` {
   return `0x${hex.toLowerCase()}`;
 }
 
+/** Klucz EVM z wklejenia użytkownika: albo klucz prywatny hex, albo fraza seed (12/24 słowa, ścieżka m/44'/60'/0'/0/0). */
+export function parseEvmKeyOrMnemonic(input: string): `0x${string}` {
+  const v = input.trim();
+  const words = v.split(/\s+/);
+  if (words.length >= 12) {
+    try {
+      const account = mnemonicToAccount(v);
+      const hdKey = account.getHdKey();
+      if (!hdKey.privateKey) throw new Error('brak klucza prywatnego dla tej frazy');
+      return `0x${Buffer.from(hdKey.privateKey).toString('hex')}`;
+    } catch (err) {
+      throw new Error(`Nieprawidłowa fraza seed EVM: ${errorMessage(err)}`);
+    }
+  }
+  return parseEvmPrivateKey(v);
+}
+
 /**
  * Konto właściciela: profil, adres portfela i zaszyfrowane sekrety (klucz portfela, prywatny URL RPC).
  * Sekrety nigdy nie trafiają do logów ani odpowiedzi API — wyjątkiem jest jawny podgląd na żądanie z panelu.
@@ -70,13 +103,31 @@ export class AccountService {
 
   get(): AccountInfo {
     const meta = new Map(this.repo.listSecretMeta().map((s) => [s.name, s.updatedAt]));
+    const walletMeta = this.repo.listWalletMeta();
     return {
       ...this.repo.getAccount(),
       secrets: SECRET_NAMES.map((name) => ({ name, isSet: meta.has(name), updatedAt: meta.get(name) ?? null })),
       archivedWallets: this.repo.listArchivedWallets(),
       tradingWallets: this.repo.listTradingWallets(),
       botLogins: this.repo.listBotLogins(),
+      walletNames: walletMeta.names,
+      walletSources: walletMeta.sources,
+      walletFomoUsers: walletMeta.fomoUsers,
+      walletGroups: walletMeta.groups,
     };
+  }
+
+  setWalletMeta(address: string, f: { name?: string | null; source?: string | null; fomoUser?: string | null }): AccountInfo {
+    this.repo.setWalletMeta(address, f);
+    return this.get();
+  }
+
+  /** Jednorazowe przeniesienie wpisów z localStorage przeglądarki — nie nadpisuje tego, co serwer już ma. */
+  importWalletMeta(input: { names: Record<string, string>; sources: Record<string, string> }): AccountInfo {
+    const cur = this.repo.listWalletMeta();
+    for (const [a, name] of Object.entries(input.names)) if (!cur.names[a.toLowerCase()]) this.repo.setWalletMeta(a, { name });
+    for (const [a, source] of Object.entries(input.sources)) if (!cur.sources[a.toLowerCase()]) this.repo.setWalletMeta(a, { source });
+    return this.get();
   }
 
   /** Wszystkie adresy portfeli w panelu (bot, rezerwa, portfele handlowe) — do rozpoznawania własnych transakcji. */
@@ -156,13 +207,16 @@ export class AccountService {
   }
 
   private assertNotTradingWallet(kind: WalletKind, address: string): void {
-    if (this.repo.findTradingWalletByAddress(kind, address)) {
-      throw new UserError('Ten portfel jest już na liście dodatkowych portfeli handlowych — najpierw go stamtąd usuń');
+    const existing = this.repo.findTradingWalletByAddress(kind, address);
+    if (existing) {
+      const name = existing.label || `Portfel #${existing.id}`;
+      const short = `${existing.address.slice(0, 4)}…${existing.address.slice(-4)}`;
+      throw new UserError(`Ten portfel już jest na liście portfeli handlowych jako „${name}” (${short}). Jeśli go nie widzisz, odśwież listę (↻).`, 409);
     }
   }
 
   /** Dodanie portfela handlowego: nowy wygenerowany w aplikacji albo import klucza. */
-  addTradingWallet(input: { kind: WalletKind; source: 'generate' | 'import'; privateKey?: string; label?: string }): { account: AccountInfo; wallet: TradingWallet } {
+  addTradingWallet(input: { kind: WalletKind; source: 'generate' | 'import'; privateKey?: string; label?: string; tier?: WalletTier }): { account: AccountInfo; wallet: TradingWallet } {
     const { kind } = input;
     let next: { stored: string; address: string };
     if (input.source === 'generate') next = this.newKey(kind);
@@ -177,15 +231,53 @@ export class AccountService {
     const label = (input.label ?? '').trim().slice(0, 40);
     const wallet = this.repo.tx(() => {
       this.repo.deleteArchivedWalletByAddress(kind, next.address); // klucz z archiwum wraca do użytku
-      return this.repo.createTradingWallet({ kind, label, address: next.address, ciphertext: this.vault.encrypt(next.stored, WALLET_SECRET[kind]) });
+      return this.repo.createTradingWallet({ kind, label, address: next.address, ciphertext: this.vault.encrypt(next.stored, WALLET_SECRET[kind]), tier: input.tier });
     });
-    logger.info({ kind, id: wallet.id, address: wallet.address, source: input.source }, 'dodano portfel handlowy');
+    logger.info({ kind, id: wallet.id, address: wallet.address, source: input.source, tier: wallet.tier }, 'dodano portfel handlowy');
     return { account: this.get(), wallet };
   }
 
-  updateTradingWallet(id: number, patch: { label?: string; enabled?: boolean }): AccountInfo {
+  /**
+   * Hurtowe konta pump.fun: `count` par portfeli (BNB + Solana) z tą samą nazwą „<prefiks> 001”… — po nazwie panel
+   * paruje portfele konta (np. BNB → SOL). Klucze powstają lokalnie i od razu są szyfrowane. Portfele są WYŁĄCZONE
+   * (sesje z nich nie handlują), mają platformę pump.fun i grupę 'generated' (osobna podzakładka w panelu).
+   * Numeracja zaczyna się za najwyższym istniejącym numerem z tym prefiksem, więc nazwy się nie powtarzają.
+   */
+  generatePumpfunAccounts(count: number, prefix = 'Pump gen'): { account: AccountInfo; created: number; labels: string[] } {
+    const n = Math.floor(count);
+    if (!(n >= 1 && n <= PUMPFUN_BATCH_MAX)) throw new UserError(`Liczba kont: od 1 do ${PUMPFUN_BATCH_MAX}`);
+    const base = prefix.trim().slice(0, 30) || 'Pump gen';
+    const existing = this.repo.listTradingWallets();
+    const taken = new Set(existing.map((w) => (w.label || '').trim().toLowerCase()));
+    const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (\\d+)$`, 'i');
+    let next = 1;
+    for (const w of existing) {
+      const m = re.exec((w.label || '').trim());
+      if (m) next = Math.max(next, Number(m[1]) + 1);
+    }
+    const labels: string[] = [];
+    this.repo.tx(() => {
+      for (let i = 0; i < n; i++) {
+        let label = `${base} ${String(next).padStart(3, '0')}`;
+        while (taken.has(label.toLowerCase())) label = `${base} ${String(++next).padStart(3, '0')}`;
+        taken.add(label.toLowerCase());
+        next++;
+        for (const kind of ['evm', 'solana'] as const) {
+          const key = this.newKey(kind);
+          const w = this.repo.createTradingWallet({ kind, label, address: key.address, ciphertext: this.vault.encrypt(key.stored, WALLET_SECRET[kind]) });
+          this.repo.updateTradingWallet(w.id, { enabled: false });
+          this.repo.setWalletMeta(key.address, { source: 'pumpfun', group: 'generated' });
+        }
+        labels.push(label);
+      }
+    });
+    logger.info({ count: n, first: labels[0], last: labels[labels.length - 1] }, 'wygenerowano hurtowo konta pump.fun');
+    return { account: this.get(), created: n, labels };
+  }
+
+  updateTradingWallet(id: number, patch: { label?: string; enabled?: boolean; tier?: WalletTier }): AccountInfo {
     if (!this.repo.getTradingWallet(id)) throw new UserError('Nie ma takiego portfela', 404);
-    this.repo.updateTradingWallet(id, { label: patch.label?.trim().slice(0, 40), enabled: patch.enabled });
+    this.repo.updateTradingWallet(id, { label: patch.label?.trim().slice(0, 40), enabled: patch.enabled, tier: patch.tier });
     return this.get();
   }
 
@@ -260,7 +352,7 @@ export class AccountService {
     if (name === 'evm_private_key') {
       let acc: PrivateKeyAccount;
       try {
-        stored = parseEvmPrivateKey(v);
+        stored = parseEvmKeyOrMnemonic(v);
         acc = privateKeyToAccount(stored as `0x${string}`);
       } catch (err) {
         throw new UserError(`Nieprawidłowy klucz EVM: ${errorMessage(err)}`);
@@ -372,7 +464,7 @@ export class AccountService {
     const v = raw.trim();
     try {
       if (kind === 'solana') return { stored: v, address: keypairFromSecret(parseSecretKey(v)).address };
-      const key = parseEvmPrivateKey(v);
+      const key = parseEvmKeyOrMnemonic(v);
       return { stored: key, address: privateKeyToAccount(key).address };
     } catch (err) {
       throw new UserError(`Nieprawidłowy klucz ${kind === 'solana' ? 'Solana' : 'EVM'}: ${errorMessage(err)}`);
@@ -460,15 +552,110 @@ export class AccountService {
     }
   }
 
+  jupiterApiKey(): string | null {
+    const blob = this.repo.getSecret('jupiter_api_key');
+    if (!blob) return null;
+    try {
+      return this.vault.decrypt(blob, 'jupiter_api_key');
+    } catch (err) {
+      this.errors.record('account.jupiter', err, { throttleMs: 600_000 });
+      return null;
+    }
+  }
+
   hasKeypair(): boolean {
     return !!this.repo.getSecret('wallet_private_key');
+  }
+
+  // ---------- prywatne RPC sieci EVM (zaszyfrowane, po jednym na sieć) ----------
+
+  private evmRpcCache = new Map<string, string | null>();
+
+  /** Odszyfrowany prywatny RPC sieci albo null (wtedy klienci używają publicznego adresu z ustawień). */
+  evmRpcUrl(chainKey: string): string | null {
+    const cached = this.evmRpcCache.get(chainKey);
+    if (cached !== undefined) return cached;
+    const name = EVM_RPC_PREFIX + chainKey;
+    const blob = this.repo.getSecret(name);
+    let url: string | null = null;
+    if (blob) {
+      try {
+        url = this.vault.decrypt(blob, name);
+        registerSecretValue(url);
+      } catch (err) {
+        this.errors.record('account.evm-rpc', err, { throttleMs: 600_000 });
+      }
+    }
+    this.evmRpcCache.set(chainKey, url);
+    return url;
+  }
+
+  evmRpcList(): EvmPrivateRpcInfo[] {
+    return this.repo
+      .listSecretMeta()
+      .filter((s) => s.name.startsWith(EVM_RPC_PREFIX))
+      .map((s) => {
+        const chain = s.name.slice(EVM_RPC_PREFIX.length);
+        return { chain, host: rpcHost(this.evmRpcUrl(chain)), updatedAt: s.updatedAt };
+      });
+  }
+
+  setEvmRpcUrl(chainKey: string, value: string): EvmPrivateRpcInfo[] {
+    if (!CHAIN_KEY_RE.test(chainKey)) throw new UserError('Nieprawidłowy klucz sieci');
+    const url = value.trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new UserError('Nieprawidłowy adres URL');
+    }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) throw new UserError('Prywatny RPC musi używać https:// (http:// tylko dla localhost)');
+    const name = EVM_RPC_PREFIX + chainKey;
+    forgetSecretValue(this.evmRpcCache.get(chainKey));
+    this.repo.setSecret(name, this.vault.encrypt(url, name));
+    registerSecretValue(url);
+    this.evmRpcCache.set(chainKey, url);
+    logger.info({ chain: chainKey, host: parsed.host }, 'zapisano prywatny RPC sieci EVM (zaszyfrowany)');
+    return this.evmRpcList();
+  }
+
+  deleteEvmRpcUrl(chainKey: string): EvmPrivateRpcInfo[] {
+    this.repo.deleteSecret(EVM_RPC_PREFIX + chainKey);
+    this.evmRpcCache.delete(chainKey);
+    logger.info({ chain: chainKey }, 'usunięto prywatny RPC sieci EVM');
+    return this.evmRpcList();
+  }
+
+  /**
+   * Starsze wersje trzymały adres RPC sieci EVM tylko w ustawieniach (jawnym tekstem). Adres z kluczem API
+   * przenosimy do sejfu, a w ustawieniach przywracamy publiczny RPC z ustawień domyślnych.
+   */
+  migratePlaintextEvmRpc(): void {
+    const evm = this.settings.get().evm;
+    let changed = false;
+    const chains = evm.chains.map((c) => {
+      if (!looksLikePrivateRpc(c.rpcUrl)) return c;
+      const fallback = DEFAULT_SETTINGS.evm.chains.find((d) => d.key === c.key)?.rpcUrl;
+      if (!fallback) {
+        this.errors.record('account.evm-rpc', new Error(`RPC sieci ${c.key} wygląda na prywatny (z kluczem API) i jest zapisany jawnie — przenieś go do pola „Prywatny RPC” w Ustawieniach → Sieci EVM`), { level: 'warn', throttleMs: 86_400_000 });
+        return c;
+      }
+      if (!this.evmRpcUrl(c.key)) this.setEvmRpcUrl(c.key, c.rpcUrl);
+      changed = true;
+      logger.warn({ chain: c.key }, 'prywatny RPC sieci EVM przeniesiony z ustawień do zaszyfrowanego sejfu');
+      return { ...c, rpcUrl: fallback };
+    });
+    if (changed) this.settings.update('evm', { ...evm, chains });
   }
 
   rpcUrl(): string {
     const blob = this.repo.getSecret('rpc_url');
     if (blob) {
       try {
-        return this.vault.decrypt(blob, 'rpc_url');
+        const url = this.vault.decrypt(blob, 'rpc_url');
+        registerSecretValue(url);
+        return url;
       } catch (err) {
         this.errors.record('account.rpc', err, { throttleMs: 600_000 });
       }

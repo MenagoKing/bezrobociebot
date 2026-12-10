@@ -162,3 +162,51 @@ export function StrategySettings() {
 export function RiskSettings() {
   return <SettingsForm section="risk" title="Limity ryzyka" groups={RISK_GROUPS} tabbed />;
 }
+
+// ---------- portfele premium: własne kwoty i limity (reszta ustawień wspólna ze zwykłymi) ----------
+
+const PREMIUM_TRADING_GROUPS: FieldGroup[] = [
+  {
+    title: 'Kwoty',
+    desc: 'Ile bot wydaje na jedną transakcję z portfela premium.',
+    fields: [
+      { key: 'minTradeUsd', label: 'Minimalna kwota', type: 'number', unit: 'USD', step: 1, def: 25 },
+      { key: 'maxTradeUsd', label: 'Maksymalna kwota', type: 'number', unit: 'USD', step: 1, def: 60 },
+      { key: 'tradeSizing', label: 'Wielkość transakcji', type: 'select', options: [['random', 'Losowa z zakresu min–max'], ['fixed', 'Stała']], def: 'random' },
+      { key: 'fixedTradeUsd', label: 'Stała kwota', type: 'number', unit: 'USD', step: 1, def: 30, help: 'Używana przy wielkości „Stała”' },
+    ],
+  },
+  {
+    title: 'Pozycje',
+    desc: 'Limity liczone osobno dla portfeli premium — nie zabierają miejsca zwykłym.',
+    fields: [
+      { key: 'maxOpenPositions', label: 'Maks. otwartych pozycji (premium łącznie)', type: 'number', step: 1, min: 1, def: 10 },
+      { key: 'maxPositionsPerWallet', label: 'Maks. pozycji na jeden portfel', type: 'number', step: 1, min: 0, def: 1, help: '0 = bez limitu' },
+    ],
+  },
+];
+
+const PREMIUM_RISK_GROUPS: FieldGroup[] = [
+  {
+    title: 'Limity kapitału',
+    desc: 'Kapitał w pozycjach portfeli premium. Limity strat, kosztów i liczby transakcji sesji są wspólne (zakładka Zwykłe).',
+    fields: [{ key: 'maxDeployedUsd', label: 'Maks. kapitał w pozycjach premium', type: 'number', unit: 'USD', step: 10, def: 500 }],
+  },
+];
+
+const SHARED_NOTE = 'Wejście, wyjście, czas trzymania, wykonanie i symulacja są wspólne dla portfeli zwykłych i premium — zmienisz je w zakładce Zwykłe.';
+
+/** Ustawienia → Handel (Premium): kwoty i limity pozycji portfeli premium. */
+export function PremiumStrategySettings() {
+  return (
+    <>
+      <div className="small muted">{SHARED_NOTE}</div>
+      <SettingsForm section="premium" title="Handel — portfele premium" groups={PREMIUM_TRADING_GROUPS} />
+    </>
+  );
+}
+
+/** Ustawienia → Ryzyko (Premium): limit kapitału w pozycjach premium. */
+export function PremiumRiskSettings() {
+  return <SettingsForm section="premium" title="Limity ryzyka — portfele premium" groups={PREMIUM_RISK_GROUPS} />;
+}

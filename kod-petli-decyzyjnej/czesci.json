@@ -1,0 +1,45 @@
+[
+  {
+    "file": "czesc-01.md",
+    "chars": 19318,
+    "sections": [
+      "1. Uruchomienie pętli decyzyjnej (BotEngine)",
+      "2. Ocena sygnału",
+      "3. Kupno i sprzedaż"
+    ],
+    "from": ""
+  },
+  {
+    "file": "czesc-02.md",
+    "chars": 18437,
+    "sections": [
+      "3. Kupno i sprzedaż"
+    ],
+    "from": "`BotEngine.fanOutBuys()`"
+  },
+  {
+    "file": "czesc-03.md",
+    "chars": 7485,
+    "sections": [
+      "3. Kupno i sprzedaż",
+      "4. Odniesienia do `useAdaptiveStrategy`, `adaptive*`, `antiPattern*`"
+    ],
+    "from": "`EvmExecutor.sell()` (EVM live)"
+  },
+  {
+    "file": "czesc-04.md",
+    "chars": 13648,
+    "sections": [
+      "4. Odniesienia do `useAdaptiveStrategy`, `adaptive*`, `antiPattern*`"
+    ],
+    "from": "Funkcje adaptacyjne z ostatniego commita (HEAD)"
+  },
+  {
+    "file": "czesc-05.md",
+    "chars": 6750,
+    "sections": [
+      "4. Odniesienia do `useAdaptiveStrategy`, `adaptive*`, `antiPattern*`"
+    ],
+    "from": "Sekcja panelu z ostatniego commita (HEAD)"
+  }
+]

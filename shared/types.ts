@@ -59,6 +59,8 @@ export interface EvmChainConfig {
   nativePriceRef: string; // token do wyceny waluty natywnej, np. „ethereum:0xC02a…” (WETH)
   routerAllowlist: string[]; // kontrakty, do których wolno wysyłać środki/approve (puste = brak ograniczenia)
   paperGasFeeNative: number; // szacowana opłata za transakcję (symulacja i limity ryzyka)
+  /** prowizja platformy w symulacji dla tej sieci, % (np. LI.FI na BSC ≈ 0,25); brak = globalna z Ustawień → Handel */
+  paperPlatformFeePct?: number;
   gasReserveNative: number; // rezerwa waluty natywnej na opłaty
   simulatedNativeUsd: number; // kurs waluty natywnej w symulatorze
 }
@@ -245,6 +247,14 @@ export interface TradingConfig {
 
   // --- Backtest ---
   backtestCapitalFraction?: number;             // default 0.1
+  /** „Moc” bota w % (25–300, 100 = normalnie): tempo zakupów i udział portfeli; nie zmienia kwot ani limitów */
+  botPower?: number;
+  /** Włącz cel wolumenu 24h – bot dynamicznie dostosowuje częstotliwość i wielkość transakcji */
+  volumeTargetEnabled?: boolean;                // default false
+  /** Docelowy wolumen 24h w USD (0 = wyłączone) */
+  volumeTargetUsd?: number;                     // default 100000
+  /** Maksymalny akceptowalny poślizg (slippage) przy realizacji celu, w % */
+  volumeTargetMaxSlippagePct?: number;          // default 0.5
 }
 
 export interface RiskConfig {
@@ -292,6 +302,7 @@ export interface SystemConfig {
   resumeAfterRestart: boolean;
   backupIntervalHours: number;
   backupKeep: number;
+  maxConcurrentOrders: number;
 }
 
 /** Reguły wejścia/wyjścia jednej taktyki Playzone (kwoty i limity ryzyka są wspólne, w „trading”/„risk”). */
@@ -322,6 +333,9 @@ export type TacticSet = Pick<
   | 'flowQuietWindowSeconds'
   | 'flowIdleEnabled'
   | 'flowIdleSeconds'
+  | 'volumeTargetEnabled'
+  | 'volumeTargetUsd'
+  | 'volumeTargetMaxSlippagePct'
 >;
 export const TACTIC_IDS = ['counterflow'] as const;
 export type EntryMode = 'scenario' | 'counterflow';
@@ -379,8 +393,30 @@ export interface AppSettings {
   system: SystemConfig;
   evm: EvmConfig;
   tactics: TacticsConfig;
+  premium: PremiumConfig;
 }
 export type SettingsSection = keyof AppSettings;
+
+/** Poziom portfela handlowego: zwykłe handlują małymi kwotami (Handel/Ryzyko), premium — własnymi, większymi. */
+export const WALLET_TIERS = ['standard', 'premium'] as const;
+export type WalletTier = (typeof WALLET_TIERS)[number];
+/** Portfele sesji: tylko zwykłe, tylko premium albo oba poziomy naraz (każdy z własnymi kwotami i limitami). */
+export const SESSION_WALLET_TIERS = ['standard', 'premium', 'all'] as const;
+export type SessionWalletTier = (typeof SESSION_WALLET_TIERS)[number];
+
+/** Osobne kwoty i limity portfeli premium; reszta (wejście, wyjście, czas, limity sesji) jest wspólna ze zwykłymi. */
+export interface PremiumConfig {
+  minTradeUsd: number;
+  maxTradeUsd: number;
+  tradeSizing: 'random' | 'fixed';
+  fixedTradeUsd: number;
+  /** maks. otwartych pozycji naraz na wszystkich portfelach premium */
+  maxOpenPositions: number;
+  /** 0 = bez limitu */
+  maxPositionsPerWallet: number;
+  /** maks. kapitał w pozycjach portfeli premium (USD) */
+  maxDeployedUsd: number;
+}
 
 export interface Preset {
   id: number;
@@ -411,6 +447,8 @@ export interface SessionRecord {
   paperBalanceSol: number;
   rentPaidSol: number;
   summary: SessionStats | null;
+  /** portfele, z których handluje sesja (i z których idą callouty): zwykłe, premium albo oba; starsze sesje: brak = zwykłe */
+  walletTier?: SessionWalletTier;
 }
 
 /** 0 = główny portfel bota danej sieci; > 0 = id dodatkowego portfela handlowego. */
@@ -443,6 +481,29 @@ export interface Position {
   unrealizedPnlPct?: number;
 }
 
+/**
+ * Jakość wykonania transakcji (live, Jupiter): wycena przed wysyłką vs faktycznie uzyskana kwota. Pozwala rozdzielić
+ * koszt obrotu na opłatę puli, wpływ na cenę i „poślizg” (różnica wycena → wykonanie: ruch ceny w tym czasie i MEV).
+ */
+export interface ExecQuality {
+  /** pule/DEX-y trasy (np. "Pump.fun Amm") */
+  dex: string | null;
+  /** surowe kwoty: wejście i oczekiwane wyjście z wyceny, faktyczne wyjście z transakcji */
+  quoteIn: string;
+  quoteOut: string;
+  actualOut: string;
+  /** o ile % mniej dostaliśmy niż w wycenie (dodatnie = gorzej) */
+  slipPct: number;
+  /** opłaty puli z wyceny w walucie natywnej; null = Jupiter jej nie podał */
+  feeSol: number | null;
+  /** wpływ transakcji na cenę z wyceny (%); null = brak */
+  impactPct: number | null;
+  /** dopuszczalny poślizg ustawiony dla transakcji (bps) */
+  slippageBps: number;
+  /** czas od wyceny do potwierdzenia (ms) */
+  quoteToFillMs: number;
+}
+
 export interface Trade {
   id: number;
   sessionId: number;
@@ -463,6 +524,16 @@ export interface Trade {
   tokenSymbol?: string;
   chain?: string;
   nativeSymbol?: string;
+  /** jakość wykonania (tylko transakcje live przez Jupiter, od wersji z pomiarem) */
+  exec?: ExecQuality | null;
+}
+
+/** Dane wysłanej transakcji potrzebne do rozstrzygnięcia jej losu, gdy brak potwierdzenia. */
+export interface TxMeta {
+  /** EVM: nonce transakcji — po zajęciu go przez inną transakcję ta na pewno już się nie wykona */
+  nonce?: number;
+  /** Solana: wysokość bloku, po której transakcja (jej blockhash) nie może już trafić do sieci */
+  lastValidBlockHeight?: number;
 }
 
 export interface Order {
@@ -477,10 +548,27 @@ export interface Order {
   attempts: number;
   error: string | null;
   txSignature: string | null;
+  txMeta: TxMeta | null;
+  /**
+   * Zlecenie nieudane z transakcją o NIEPEWNYM wyniku (mogła się wykonać): do tej chwili bot sam sprawdza je ponownie,
+   * a panel pokazuje je w „Niepewne transakcje”. null = wynik pewny (albo zlecenie bez transakcji).
+   */
+  recheckUntil: number | null;
   tradeId: number | null;
   createdAt: number;
   updatedAt: number;
 }
+
+/** Zlecenie o niepewnym wyniku z danymi do panelu (sieć i token sesji). */
+export interface UncertainOrder extends Order {
+  chain: string;
+  tokenSymbol: string;
+  sessionActive: boolean;
+  /** w tej chwili trwa automatyczne uzgadnianie z siecią (zlecenie w toku) */
+  reconciling: boolean;
+}
+
+export type RecheckResult = { result: 'filled' | 'not_executed' | 'unknown'; message: string; order: Order };
 
 export interface EquityPoint {
   ts: number;
@@ -514,11 +602,36 @@ export interface SessionStats {
   wins: number;
   losses: number;
   totalVolume: Money;
+  /** wydane na zakupy / uzyskane ze sprzedaży (składniki wolumenu); brak w podsumowaniach starszych sesji */
+  buyVolume?: Money;
+  sellVolume?: Money;
   avgTrade: Money;
   openPositions: number;
   durationSec: number;
   solUsd: number;
   nativeSymbol?: string;
+  /** false = saldo portfeli (live) nieznane — kapitał i wynik są wtedy szacunkiem, limity strat nie są sprawdzane */
+  balanceKnown?: boolean;
+  /** koszt obrotu: średni wynik zamkniętej pozycji i rozbicie na składniki z pomiaru wykonania */
+  execution?: ExecutionSummary;
+}
+
+export interface ExecutionSummary {
+  /** średni wynik zamkniętej pozycji (kupno + sprzedaż), % kosztu */
+  avgRoundTripPct: number | null;
+  /** transakcje z pomiarem wykonania */
+  measured: number;
+  /** średnio o ile % gorzej niż wycena (dodatnie = gorzej) i łączny koszt tego */
+  avgSlipPct: number | null;
+  slipCost: Money;
+  /** średnia opłata puli (% wartości) — null, gdy Jupiter jej nie podaje */
+  avgFeePct: number | null;
+  /** średni wpływ na cenę z wyceny (%) */
+  avgImpactPct: number | null;
+  /** średni czas od wyceny do potwierdzenia */
+  avgQuoteToFillMs: number | null;
+  /** ustawiony poślizg (bps) w ostatniej mierzonej transakcji */
+  slippageBps: number | null;
 }
 
 export interface BotSnapshot {
@@ -557,6 +670,13 @@ export interface AccountInfo {
   tradingWallets: TradingWallet[];
   /** Dane logowania do pump.fun przypisane do portfeli botów (hasło nigdy nie wraca w tej liście). */
   botLogins?: BotLogin[];
+  /** Nazwy i platformy portfeli; klucz = adres małymi literami. */
+  walletNames?: Record<string, string>;
+  walletSources?: Record<string, string>;
+  /** Nazwy użytkowników fomo (profil: fomo.family/<nazwa>); klucz = adres małymi literami. */
+  walletFomoUsers?: Record<string, string>;
+  /** Grupa portfela w obrębie platformy ('generated' = konta pump.fun wygenerowane hurtowo); klucz = adres małymi literami. */
+  walletGroups?: Record<string, string>;
 }
 
 export interface BotLogin {
@@ -569,10 +689,25 @@ export interface BotLogin {
 /** Własny szablon tekstu calloutu (zakładka Callout) — publikuje go ręcznie sam użytkownik. */
 export interface CalloutTemplate {
   id: number;
+  /** sekcja szablonów (własny zestaw szablonów i zdjęć); dotychczasowe = 1 */
+  sectionId: number;
   name: string;
   body: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Sekcja calloutów: własny zestaw szablonów i zdjęć. Bot i losowanie w panelu korzystają z aktywnej. */
+export interface CalloutSection {
+  id: number;
+  name: string;
+  templates: number;
+  images: number;
+}
+
+export interface CalloutSections {
+  sections: CalloutSection[];
+  active: number;
 }
 
 export interface TradingWallet {
@@ -581,6 +716,8 @@ export interface TradingWallet {
   label: string;
   address: string;
   enabled: boolean;
+  /** starszy serwer: brak = zwykły */
+  tier?: WalletTier;
   createdAt: number;
 }
 
@@ -594,7 +731,7 @@ export interface ArchivedWallet {
 }
 
 /** Dane profilu bez sekretów i archiwum (zapisywane w tabeli account). */
-export type AccountProfile = Omit<AccountInfo, 'secrets' | 'archivedWallets' | 'tradingWallets' | 'botLogins'>;
+export type AccountProfile = Omit<AccountInfo, 'secrets' | 'archivedWallets' | 'tradingWallets' | 'botLogins' | 'walletNames' | 'walletSources' | 'walletFomoUsers' | 'walletGroups'>;
 
 export interface WalletInfo {
   address: string | null;
@@ -617,6 +754,8 @@ export interface ExtraWalletInfo {
   chain: string;
   nativeSymbol: string;
   nativeBalance: number | null;
+  /** kurs waluty natywnej w USD (0 = nieznany) — do pokazania salda w dolarach */
+  nativeUsd?: number;
   tokenBalance: number | null;
   error: string | null;
 }
@@ -711,4 +850,11 @@ export interface TokenSearchResult {
   volume24hUsd: number;
   /** ms epoch utworzenia pary, jeśli znane */
   createdAt: number | null;
+}
+
+/** Prywatny RPC sieci EVM trzymany w sejfie — panel widzi tylko hosta, nigdy pełnego adresu z kluczem. */
+export interface EvmPrivateRpcInfo {
+  chain: string;
+  host: string;
+  updatedAt: number;
 }

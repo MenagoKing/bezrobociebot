@@ -2,6 +2,8 @@ import { SOLANA, type Candle, type MarketSnapshot, type TokenInfo, type TokenSea
 import type { ChainRegistry } from '../chains/chainRegistry.ts';
 import { RetryableError, UserError, fetchJson, sleep } from '../core/util.ts';
 import { WSOL_MINT, type MarketProvider, type RawTrade, type TradesBatch } from './provider.ts';
+import type { SolanaRpc } from '../solana/rpc.ts';
+import { PumpCurveReader, type PumpCurveState } from './pumpCurve.ts';
 
 const DEX = 'https://api.dexscreener.com/latest/dex';
 const GECKO = 'https://api.geckoterminal.com/api/v2/networks';
@@ -103,14 +105,164 @@ export class LiveMarketProvider implements MarketProvider {
   readonly source = 'live' as const;
   private priceCache = new Map<string, { value: number; at: number }>();
   private chains: ChainRegistry;
+  /** odczyt krzywej pump.fun z RPC — gdy DexScreener jeszcze nie zna świeżego tokena */
+  private pump: PumpCurveReader | null;
 
-  constructor(chains: ChainRegistry) {
+  constructor(chains: ChainRegistry, rpc?: SolanaRpc) {
     this.chains = chains;
+    this.pump = rpc ? new PumpCurveReader(rpc) : null;
   }
 
+  /** Stan krzywej pump.fun (null = token nie jest na aktywnej krzywej albo brak RPC). */
+  private async pumpCurve(address: string): Promise<PumpCurveState | null> {
+    if (!this.pump) return null;
+    const state = await this.pump.read(address);
+    return state && !state.complete ? state : null;
+  }
+
+  /** Cena tokena w USD z krzywej pump.fun (null = nie jest na aktywnej krzywej). */
+  async pumpPriceUsd(address: string): Promise<number | null> {
+    const state = await this.pumpCurve(address);
+    if (!state || !(state.priceSol > 0)) return null;
+    return state.priceSol * (await this.getNativeUsd(SOLANA));
+  }
+
+  /** Token prosto z krzywej pump.fun (on-chain), bez DexScreenera. */
+  private async curveToken(address: string): Promise<TokenInfo | null> {
+    const state = await this.pumpCurve(address);
+    if (!state) return null;
+    const [meta, solUsd] = await Promise.all([this.pump!.metadata(address), this.getNativeUsd(SOLANA)]);
+    const priceUsd = state.priceSol * solUsd;
+    return {
+      address,
+      chain: SOLANA,
+      nativeSymbol: this.chains.nativeSymbol(SOLANA),
+      name: meta?.name || address.slice(0, 6),
+      symbol: meta?.symbol || address.slice(0, 4).toUpperCase(),
+      pairAddress: state.curve,
+      dexId: 'pumpfun',
+      quoteSymbol: 'SOL',
+      url: `https://pump.fun/coin/${address}`,
+      priceUsd,
+      priceSol: state.priceSol,
+      liquidityUsd: Math.round(state.liquiditySol * solUsd),
+      volume24hUsd: 0,
+      marketCapUsd: priceUsd * state.supply,
+    };
+  }
+
+  /** Migawka rynku z krzywej pump.fun (bez wolumenu i liczby transakcji — tego krzywa nie przechowuje). */
+  private async curveSnapshot(token: TokenInfo): Promise<MarketSnapshot | null> {
+    const state = await this.pumpCurve(token.address);
+    if (!state || !(state.priceSol > 0)) return null;
+    const solUsd = await this.getNativeUsd(SOLANA);
+    return {
+      ts: Date.now(),
+      priceUsd: state.priceSol * solUsd,
+      priceSol: state.priceSol,
+      solUsd,
+      liquidityUsd: Math.round(state.liquiditySol * solUsd),
+      volume5mUsd: 0,
+      volume1hUsd: 0,
+      volume24hUsd: 0,
+      buys5m: 0,
+      sells5m: 0,
+      priceChange5mPct: 0,
+      priceChange1hPct: 0,
+    };
+  }
+
+  /** do kiedy DexScreener uznajemy za niedziałający — wtedy od razu GeckoTerminal, bez czekania na przekroczenie czasu */
+  private dexDownUntil = 0;
+
   private async tokenPairs(address: string): Promise<DexPair[]> {
-    const data = await fetchJson<{ pairs: DexPair[] | null }>(`${DEX}/tokens/${address}`);
-    return data.pairs ?? [];
+    if (Date.now() < this.dexDownUntil) {
+      const pairs = await this.geckoTokenPairs(address).catch(() => null);
+      if (pairs) return pairs;
+    }
+    try {
+      const data = await fetchJson<{ pairs: DexPair[] | null }>(`${DEX}/tokens/${address}`);
+      return data.pairs ?? [];
+    } catch (err) {
+      this.dexDownUntil = Date.now() + 60_000;
+      // DexScreener nie odpowiada (np. awaria 09.12: przekroczony czas także spoza serwera) — pary z GeckoTerminal,
+      // żeby wklejony CA dało się rozpoznać; gdy i tam nic, zgłaszamy pierwotny błąd
+      // pusta lista z GeckoTerminal też się liczy: świeży token pump.fun rozpozna wtedy krzywa on-chain (resolveToken)
+      const pairs = await this.geckoTokenPairs(address).catch(() => null);
+      if (pairs) return pairs;
+      throw err;
+    }
+  }
+
+  /** Pule tokena z GeckoTerminal w kształcie par DexScreener (zapas, gdy DexScreener nie odpowiada). */
+  private async geckoTokenPairs(address: string): Promise<DexPair[]> {
+    const evm = /^0x[0-9a-fA-F]{40}$/.test(address);
+    const networks: [string, string][] = evm
+      ? this.chains.enabledEvm().flatMap((c) => (c.geckoNetwork ? [[c.geckoNetwork, c.key] as [string, string]] : []))
+      : [['solana', SOLANA]];
+    const out: DexPair[] = [];
+    for (const [network, chainId] of networks) {
+      type GeckoPool = {
+        attributes: {
+          address: string;
+          base_token_price_usd?: string | null;
+          base_token_price_quote_token?: string | null;
+          reserve_in_usd?: string | null;
+          fdv_usd?: string | null;
+          market_cap_usd?: string | null;
+          pool_created_at?: string | null;
+          volume_usd?: { m5?: string; h1?: string; h24?: string };
+          price_change_percentage?: { m5?: string; h1?: string };
+          transactions?: { m5?: { buys: number; sells: number } };
+        };
+        relationships?: { base_token?: { data?: { id: string } }; quote_token?: { data?: { id: string } }; dex?: { data?: { id: string } } };
+      };
+      type GeckoToken = { id: string; attributes: { address: string; name: string; symbol: string; image_url?: string | null } };
+      const get = <T,>(path: string) => geckoGate(() => fetchJson<T>(`${GECKO}/${network}/${path}`, { headers: { accept: 'application/json' } }));
+      const data = await get<{ data?: GeckoPool[]; included?: GeckoToken[] }>(`tokens/${address}/pools?include=base_token,quote_token,dex&page=1`);
+      let pools = data?.data ?? [];
+      const included = [...(data?.included ?? [])];
+      // pule spoza listy (np. PancakeSwap Infinity) widać tylko w „top_pools” karty tokena — pobieramy je po kolei
+      if (!pools.length) {
+        const tok = await get<{ data?: { relationships?: { top_pools?: { data?: { id: string }[] } } } }>(`tokens/${address}`).catch(() => null);
+        for (const ref of (tok?.data?.relationships?.top_pools?.data ?? []).slice(0, 3)) {
+          const id = ref.id.slice(ref.id.indexOf('_') + 1);
+          const one = await get<{ data?: GeckoPool; included?: GeckoToken[] }>(`pools/${id}?include=base_token,quote_token,dex`).catch(() => null);
+          if (one?.data) {
+            pools = [...pools, one.data];
+            included.push(...(one.included ?? []));
+          }
+        }
+      }
+      const tokens = new Map(included.map((t) => [t.id, t.attributes]));
+      for (const pool of pools) {
+        const a = pool.attributes;
+        const base = tokens.get(pool.relationships?.base_token?.data?.id ?? '');
+        const quote = tokens.get(pool.relationships?.quote_token?.data?.id ?? '');
+        if (!base || !quote) continue;
+        const dex = pool.relationships?.dex?.data?.id ?? '';
+        const num = (v: string | null | undefined) => (v === null || v === undefined || v === '' ? undefined : Number(v));
+        out.push({
+          chainId,
+          dexId: dex === 'pump-fun' ? 'pumpfun' : dex,
+          url: `https://www.geckoterminal.com/${network}/pools/${a.address}`,
+          pairAddress: a.address,
+          baseToken: { address: base.address, name: base.name, symbol: base.symbol },
+          quoteToken: { address: quote.address, symbol: quote.symbol },
+          priceNative: a.base_token_price_quote_token ?? undefined,
+          priceUsd: a.base_token_price_usd ?? undefined,
+          txns: a.transactions?.m5 ? { m5: a.transactions.m5 } : undefined,
+          volume: { m5: num(a.volume_usd?.m5), h1: num(a.volume_usd?.h1), h24: num(a.volume_usd?.h24) },
+          priceChange: { m5: num(a.price_change_percentage?.m5), h1: num(a.price_change_percentage?.h1) },
+          liquidity: { usd: num(a.reserve_in_usd) },
+          marketCap: num(a.market_cap_usd),
+          fdv: num(a.fdv_usd),
+          info: base.image_url ? { imageUrl: base.image_url } : undefined,
+          pairCreatedAt: a.pool_created_at ? Date.parse(a.pool_created_at) : undefined,
+        });
+      }
+    }
+    return out;
   }
 
   /** Cena tokena w USD z najpłynniejszej pary ze stablecoinem na danej sieci (z cache 60 s). */
@@ -222,7 +374,14 @@ export class LiveMarketProvider implements MarketProvider {
   async resolveToken(address: string, chain: string): Promise<TokenInfo> {
     const pairs = await this.tokenPairs(address);
     const pair = this.pickPair(pairs, address, chain);
-    if (!pair) throw this.wrongChainError(pairs, address, chain);
+    if (!pair) {
+      // świeży token pump.fun — DexScreener indeksuje go z opóźnieniem, więc czytamy krzywą z Solany
+      if (chain === SOLANA && !pairs.some((p) => same(p.baseToken.address, address))) {
+        const curve = await this.curveToken(address).catch(() => null);
+        if (curve) return curve;
+      }
+      throw this.wrongChainError(pairs, address, chain);
+    }
     return this.toToken(pair, chain);
   }
 
@@ -237,6 +396,18 @@ export class LiveMarketProvider implements MarketProvider {
   }
 
   async fetchSnapshot(token: TokenInfo): Promise<MarketSnapshot> {
+    if (token.chain !== SOLANA || token.dexId !== 'pumpfun' || !this.pump) return this.dexSnapshot(token);
+    try {
+      return await this.dexSnapshot(token);
+    } catch (err) {
+      // DexScreener nie zna jeszcze pary (albo nie odpowiada) — cena z krzywej on-chain
+      const curve = await this.curveSnapshot(token).catch(() => null);
+      if (curve) return curve;
+      throw err;
+    }
+  }
+
+  private async dexSnapshot(token: TokenInfo): Promise<MarketSnapshot> {
     const data = await fetchJson<{ pairs?: DexPair[] | null; pair?: DexPair | null }>(`${DEX}/pairs/${token.chain}/${token.pairAddress}`);
     const pair = data.pair ?? data.pairs?.[0];
     if (!pair) throw new Error('DexScreener nie zwrócił danych pary');

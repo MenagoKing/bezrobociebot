@@ -29,6 +29,11 @@ export const env = {
   logLevel: process.env.LOG_LEVEL ?? 'info',
   // Twardy wyłącznik po stronie serwera: bez tej flagi tryb live jest niedostępny.
   liveTradingEnabled: process.env.LIVE_TRADING_ENABLED === 'true',
+  // adres portfela (tylko z .env, nigdy w kodzie)
+  walletAddress: process.env.WALLET_ADDRESS || null,
 };
 
 fs.mkdirSync(env.dataDir, { recursive: true });
+
+// skrót do importu nazwanego
+export const WALLET_ADDRESS = env.walletAddress;

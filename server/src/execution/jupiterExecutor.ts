@@ -1,15 +1,76 @@
-import type { Order, Position } from '../../../shared/types.ts';
+import type { ExecQuality, Order, Position } from '../../../shared/types.ts';
 import type { SettingsService } from '../config/settingsService.ts';
 import { RetryableError, fetchJson, sleep } from '../core/util.ts';
 import { WSOL_MINT } from '../market/provider.ts';
 import type { SolanaKeypair } from '../solana/keypair.ts';
 import type { ParsedTransaction, SolanaRpc } from '../solana/rpc.ts';
+import { SignatureConfirmer } from '../solana/signatureConfirmer.ts';
 import { signSerializedTransaction } from '../solana/transaction.ts';
-import { UncertainExecutionError, type ExecContext, type ExecHooks, type Executor, type Fill } from './executor.ts';
+import { NoTokensError, UncertainExecutionError, type ExecContext, type ExecHooks, type Executor, type Fill } from './executor.ts';
+
+/** Część odpowiedzi /quote, z której liczymy jakość wykonania. */
+interface QuoteInfo {
+  inAmount?: string;
+  outAmount?: string;
+  priceImpactPct?: string | number;
+  slippageBps?: number;
+  routePlan?: { swapInfo?: { label?: string; inputMint?: string; outputMint?: string; inAmount?: string; outAmount?: string; feeAmount?: string; feeMint?: string } }[];
+}
+
+/**
+ * Wycena vs wykonanie: o ile mniej dostaliśmy niż w wycenie, opłaty puli z trasy (w SOL — opłata w tokenie
+ * przeliczona kursem tego kroku trasy) i wpływ na cenę. Brak danych w wycenie → null zamiast zgadywania.
+ */
+export function execQuality(quote: unknown, actualOut: bigint, slippageBps: number, quoteToFillMs: number): ExecQuality | undefined {
+  const q = (quote ?? {}) as QuoteInfo;
+  if (!q.inAmount || !q.outAmount) return undefined;
+  const quoteOut = BigInt(q.outAmount);
+  const slipPct = quoteOut > 0n ? (1 - Number(actualOut) / Number(quoteOut)) * 100 : 0;
+  const legs = (q.routePlan ?? []).map((r) => r.swapInfo ?? {});
+  let feeSol: number | null = null;
+  for (const l of legs) {
+    if (!l.feeAmount || !l.feeMint) continue;
+    const fee = Number(l.feeAmount);
+    if (!(fee > 0)) {
+      feeSol ??= 0;
+      continue;
+    }
+    if (l.feeMint === WSOL_MINT) feeSol = (feeSol ?? 0) + fee / 1e9;
+    else if (l.inputMint === WSOL_MINT && l.feeMint === l.outputMint && Number(l.outAmount) > 0) feeSol = (feeSol ?? 0) + (fee * Number(l.inAmount)) / Number(l.outAmount) / 1e9;
+    else if (l.outputMint === WSOL_MINT && l.feeMint === l.inputMint && Number(l.inAmount) > 0) feeSol = (feeSol ?? 0) + (fee * Number(l.outAmount)) / Number(l.inAmount) / 1e9;
+  }
+  const impact = Number(q.priceImpactPct);
+  const labels = [...new Set(legs.map((l) => l.label).filter((x): x is string => !!x))];
+  return {
+    dex: labels.length ? labels.join(' → ') : null,
+    quoteIn: q.inAmount,
+    quoteOut: q.outAmount,
+    actualOut: actualOut.toString(),
+    slipPct,
+    feeSol,
+    // Jupiter podaje wpływ jako ułamek (0.01 = 1%)
+    impactPct: Number.isFinite(impact) ? impact * 100 : null,
+    slippageBps: q.slippageBps ?? slippageBps,
+    quoteToFillMs,
+  };
+}
 
 interface SwapResponse {
   swapTransaction: string;
   lastValidBlockHeight: number;
+}
+
+/**
+ * Klucz API działa tylko pod api.jup.ag (z nim limit jest z planu, bez niego 0,5 zapytania/s), więc przy ustawionym
+ * kluczu darmowy adres lite-api zamieniamy na api.jup.ag. Klucz wysyłamy wyłącznie do domeny jup.ag po https —
+ * własny adres wpisany w ustawieniach (np. pośrednik) go nie dostaje.
+ */
+export function jupiterEndpoint(configured: string, apiKey: string | null): { base: string; headers: Record<string, string> } {
+  const base = configured.replace(/\/$/, '');
+  if (!apiKey) return { base, headers: {} };
+  const url = new URL(base);
+  if (url.protocol !== 'https:' || !/(^|\.)jup\.ag$/.test(url.hostname)) return { base, headers: {} };
+  return { base: base.replace('//lite-api.jup.ag', '//api.jup.ag'), headers: { 'x-api-key': apiKey } };
 }
 
 /**
@@ -23,28 +84,37 @@ export class JupiterExecutor implements Executor {
   private rpc: SolanaRpc;
   private settings: SettingsService;
   private getKeypair: (walletId: number) => SolanaKeypair;
+  /** Współdzielone między wszystkimi portfelami: potwierdzenia wielu transakcji naraz jednym zapytaniem na tick. */
+  private confirmer: SignatureConfirmer;
 
-  constructor(rpc: SolanaRpc, settings: SettingsService, getKeypair: (walletId: number) => SolanaKeypair) {
+  private apiKey: () => string | null;
+
+  constructor(rpc: SolanaRpc, settings: SettingsService, getKeypair: (walletId: number) => SolanaKeypair, apiKey: () => string | null = () => null) {
+    this.apiKey = apiKey;
     this.rpc = rpc;
     this.settings = settings;
     this.getKeypair = getKeypair;
+    this.confirmer = new SignatureConfirmer(rpc);
   }
 
-  private base(): string {
-    return this.settings.get().system.jupiterBaseUrl.replace(/\/$/, '');
+  /** Adres i nagłówki Swap API (publiczne, żeby dało się je sprawdzić testem). */
+  endpoint(): { base: string; headers: Record<string, string> } {
+    return jupiterEndpoint(this.settings.get().system.jupiterBaseUrl, this.apiKey());
   }
 
-  private async quote(inputMint: string, outputMint: string, amount: string): Promise<unknown> {
-    const { slippageBps } = this.settings.get().trading;
+  private async quote(inputMint: string, outputMint: string, amount: string, slippageOverrideBps?: number): Promise<unknown> {
+    const slippageBps = slippageOverrideBps ?? this.settings.get().trading.slippageBps;
     const q = new URLSearchParams({ inputMint, outputMint, amount, slippageBps: String(slippageBps), restrictIntermediateTokens: 'true' });
-    return fetchJson(`${this.base()}/quote?${q}`, { timeoutMs: 10_000 });
+    const { base, headers } = this.endpoint();
+    return fetchJson(`${base}/quote?${q}`, { headers, timeoutMs: 10_000 });
   }
 
   private async swapAndConfirm(quote: unknown, kp: SolanaKeypair, hooks: ExecHooks): Promise<string> {
     const { priorityFeeLamports } = this.settings.get().trading;
-    const swap = await fetchJson<SwapResponse>(`${this.base()}/swap`, {
+    const { base, headers } = this.endpoint();
+    const swap = await fetchJson<SwapResponse>(`${base}/swap`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({
         quoteResponse: quote,
         userPublicKey: kp.address,
@@ -55,28 +125,19 @@ export class JupiterExecutor implements Executor {
       timeoutMs: 15_000,
     });
     const { signed, signature } = signSerializedTransaction(swap.swapTransaction, kp);
-    // podpis zapisujemy PRZED wysyłką — po awarii da się sprawdzić, czy transakcja trafiła do sieci
-    hooks.onSubmitted(signature);
+    // podpis zapisujemy PRZED wysyłką — po awarii da się sprawdzić, czy transakcja trafiła do sieci; ważność blockhasha
+    // pozwala później rozstrzygnąć na pewno, że już nie trafi (patrz settleUncertain)
+    hooks.onSubmitted(signature, { lastValidBlockHeight: swap.lastValidBlockHeight });
     try {
       await this.rpc.sendTransaction(signed);
     } catch (err) {
-      // błąd sieci: transakcja mogła dotrzeć — rozstrzyga pętla potwierdzeń poniżej
+      // błąd sieci: transakcja mogła dotrzeć — rozstrzyga potwierdzanie poniżej
       if (!(err instanceof RetryableError)) throw err;
     }
 
-    const deadline = Date.now() + 90_000;
-    while (Date.now() < deadline) {
-      await sleep(1500);
-      const status = await this.rpc.getSignatureStatus(signature).catch(() => null);
-      if (status?.err) throw new Error(`Transakcja odrzucona przez sieć: ${JSON.stringify(status.err)}`);
-      if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return signature;
-      const height = await this.rpc.getBlockHeight().catch(() => 0);
-      if (!status && height > swap.lastValidBlockHeight) {
-        // blockhash wygasł, transakcja nie może już trafić do bloku — bezpieczne ponowienie
-        throw new RetryableError('Transakcja wygasła przed potwierdzeniem');
-      }
-    }
-    throw new UncertainExecutionError(`Brak potwierdzenia transakcji ${signature} w 90 s — sprawdź ją w eksploratorze`);
+    // potwierdzanie idzie przez wspólny SignatureConfirmer: wiele transakcji (różne portfele) odpytywane
+    // jednym zapytaniem na tick, zamiast każda osobną pętlą co 1.5 s — patrz solana/signatureConfirmer.ts
+    return this.confirmer.confirm(signature, swap.lastValidBlockHeight, 90_000);
   }
 
   private async loadTx(signature: string): Promise<ParsedTransaction> {
@@ -127,20 +188,51 @@ export class JupiterExecutor implements Executor {
     const kp = this.getKeypair(ctx.walletId);
     const lamports = Math.floor(valueSol * 1e9);
     if (lamports <= 0) throw new Error('Kwota zakupu jest zbyt mała');
+    const t0 = Date.now();
     const quote = await this.quote(WSOL_MINT, ctx.token.address, String(lamports));
     const signature = await this.swapAndConfirm(quote, kp, hooks);
-    return this.parseFill(await this.loadTx(signature), kp.address, ctx.token.address, 'buy', signature);
+    const fill = this.parseFill(await this.loadTx(signature), kp.address, ctx.token.address, 'buy', signature);
+    return this.withQuality(fill, quote, BigInt(Math.round(fill.amount * 10 ** fill.decimals)), t0);
   }
 
   async sell(ctx: ExecContext, position: Position, isLastPosition: boolean, hooks: ExecHooks): Promise<Fill> {
     const kp = this.getKeypair(ctx.walletId);
     const balance = await this.rpc.getTokenBalance(kp.address, ctx.token.address);
-    if (balance.raw === 0n) throw new Error('Brak tokenów w portfelu do sprzedaży');
+    if (balance.raw === 0n) throw new NoTokensError('Brak tokenów w portfelu do sprzedaży');
     let raw = BigInt(Math.floor(position.amount * 10 ** balance.decimals));
-    if (isLastPosition || raw > balance.raw) raw = balance.raw; // ostatnia pozycja: sprzedaj całość (bez pyłu)
+    // ostatnia pozycja: całość tylko, gdy reszta ponad pozycję to pył (≤ 5%) — większa reszta to tokeny spoza sesji
+    // (pozycje pod callouty), których sesja nie kupiła (10.12, sesja 90 na BNB: zawyżony wynik, sprzedane callouty)
+    if (raw > balance.raw || (isLastPosition && balance.raw - raw <= raw / 20n)) raw = balance.raw;
+    const t0 = Date.now();
     const quote = await this.quote(ctx.token.address, WSOL_MINT, raw.toString());
     const signature = await this.swapAndConfirm(quote, kp, hooks);
-    return this.parseFill(await this.loadTx(signature), kp.address, ctx.token.address, 'sell', signature);
+    const fill = this.parseFill(await this.loadTx(signature), kp.address, ctx.token.address, 'sell', signature);
+    return this.withQuality(fill, quote, BigInt(Math.round(fill.valueSol * 1e9)), t0);
+  }
+
+  /** Dopisuje do wypełnienia pomiar wycena vs wykonanie; błąd pomiaru nie może zepsuć zapisu transakcji. */
+  private withQuality(fill: Fill, quote: unknown, actualOut: bigint, t0: number): Fill {
+    try {
+      const exec = execQuality(quote, actualOut, this.settings.get().trading.slippageBps, Date.now() - t0);
+      return exec ? { ...fill, exec } : fill;
+    } catch {
+      return fill;
+    }
+  }
+
+  /**
+   * Zamiana dokładnej kwoty jednego tokena na drugi z portfela handlowego (np. SOL → USDC na „cash” konta FOMO) —
+   * ta sama droga co transakcje bota: quote → swap → lokalny podpis → wysyłka → potwierdzenie. Zwraca transakcję
+   * z metadanymi, żeby wołający odczytał faktyczne kwoty.
+   */
+  async swapExactIn(walletId: number, inputMint: string, outputMint: string, amountRaw: bigint, slippageBps: number): Promise<{ signature: string; owner: string; tx: ParsedTransaction }> {
+    if (amountRaw <= 0n) throw new Error('Kwota zamiany jest zbyt mała');
+    const kp = this.getKeypair(walletId);
+    const quote = await this.quote(inputMint, outputMint, amountRaw.toString(), slippageBps);
+    const signature = await this.swapAndConfirm(quote, kp, { onSubmitted: () => undefined });
+    const tx = await this.loadTx(signature);
+    if (tx.meta?.err) throw new Error(`Transakcja zakończona błędem: ${JSON.stringify(tx.meta.err)}`);
+    return { signature, owner: kp.address, tx };
   }
 
   async reconcile(ctx: ExecContext, order: Order): Promise<Fill | null> {
@@ -149,5 +241,19 @@ export class JupiterExecutor implements Executor {
     if (!status || status.err || !status.confirmationStatus) return null;
     const kp = this.getKeypair(ctx.walletId);
     return this.parseFill(await this.loadTx(order.txSignature), kp.address, ctx.token.address, order.side, order.txSignature);
+  }
+
+  /**
+   * Odrzucona przez sieć → na pewno bez wykonania. Nieznana sieci (z historią) przy blockhashu wygasłym z zapasem
+   * → nie może już trafić do bloku. Błąd RPC jest rzucany dalej (wołający traktuje to jako „jeszcze nie wiadomo”).
+   */
+  async settleUncertain(_ctx: ExecContext, order: Order): Promise<'pending' | 'dropped'> {
+    const lastValid = order.txMeta?.lastValidBlockHeight;
+    if (!order.txSignature) return 'pending';
+    const status = await this.rpc.getSignatureStatus(order.txSignature);
+    if (status) return status.err ? 'dropped' : 'pending';
+    if (lastValid === undefined) return 'pending'; // zlecenie sprzed zapisu ważności — tylko ponowne sprawdzanie
+    const height = await this.rpc.getBlockHeight();
+    return height > lastValid + 20 ? 'dropped' : 'pending';
   }
 }

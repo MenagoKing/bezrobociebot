@@ -8,7 +8,7 @@ import { DEFAULT_TACTICS } from '../../shared/tactics.ts';
 import { createApp, stopServices } from '../src/app.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
 import { sleep } from '../src/core/util.ts';
-import { dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/trading.ts';
+import { adaptFlowThresholds, dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/trading.ts';
 import { cacheRefreshMs, pairLiquidityUsd } from '../src/market/liveProvider.ts';
 
 // Taktyka Kontra: reakcja na transakcje na rynku (wszystkie, także z własnych portfeli), losowa kwota, dynamiczne TP/SL.
@@ -85,6 +85,28 @@ test('fala sprzedaży → sygnał kupna; transakcje z własnych portfeli też si
   assert.equal(r.sells, 2);
   // trzecia sprzedaż — z portfela bota albo użytkownika — domyka serię
   assert.equal(readFlow([...noisy, trade('sell', 2, 4, { own: true })], { now, consumedTs: 0, cfg }).signal, 'buy');
+});
+
+test('strategia adaptacyjna: progi ze zmienności (progi z panelu), ostrożność przy wash tradingu, wyższy próg blokuje sygnał', () => {
+  const base: TradingConfig = { ...cfg, flowTriggerCount: 3, flowDominance: 1.5, buyCooldownSeconds: 20, buyCooldownMaxSeconds: 60, adaptiveVolatilityHigh: 15, adaptiveVolatilityLow: 4 };
+  const hi = adaptFlowThresholds({ cfg: base, analysis: analysis(20), trades: [] });
+  assert.deepEqual([hi.regime, hi.flowTriggerCount, hi.flowDominance, hi.buyCooldownSeconds], ['high', 4, 1.8, 26]);
+  const lo = adaptFlowThresholds({ cfg: base, analysis: analysis(2), trades: [] });
+  assert.deepEqual([lo.regime, lo.flowTriggerCount, lo.flowDominance, lo.buyCooldownSeconds], ['low', 2, 1.2, 14]);
+  assert.equal(adaptFlowThresholds({ cfg: base, analysis: analysis(8), trades: [] }).regime, 'normal');
+  // próg z panelu: przy „Wysoka zmienność od” = 25% te same 20% to zwykły rynek
+  assert.equal(adaptFlowThresholds({ cfg: { ...base, adaptiveVolatilityHigh: 25 }, analysis: analysis(20), trades: [] }).regime, 'normal');
+  // za mało danych analizy → progi bez zmian
+  const none = adaptFlowThresholds({ cfg: base, analysis: analysis(20, true), trades: [] });
+  assert.deepEqual([none.regime, none.volatilityPct, none.flowTriggerCount], ['normal', null, 3]);
+  // prawie równy obrót kupna i sprzedaży w 6 ostatnich transakcjach → ostrzejsza przewaga i dłuższy odstęp
+  const wash = [trade('sell', 2), trade('buy', 2), trade('sell', 2), trade('buy', 2), trade('sell', 2), trade('buy', 2)];
+  const w = adaptFlowThresholds({ cfg: base, analysis: null, trades: wash });
+  assert.deepEqual([w.washLike, w.flowDominance, w.buyCooldownSeconds], [true, 1.95, 24]);
+  // podniesiony próg naprawdę decyduje o sygnale: 3 sprzedaże z rzędu nie wystarczą, gdy adaptacja wymaga 4
+  const sells3 = [trade('sell', 1.2), trade('sell', 1), trade('sell', 1.5)];
+  assert.equal(readFlow(sells3, { now, consumedTs: 0, cfg: base }).signal, 'buy');
+  assert.equal(readFlow(sells3, { now, consumedTs: 0, cfg: { ...base, flowTriggerCount: hi.flowTriggerCount, flowDominance: hi.flowDominance } }).signal, null);
 });
 
 test('przewaga strony: przy podobnym obrocie kupna i sprzedaży nie ma sygnału', () => {
@@ -166,7 +188,7 @@ test('dynamiczne TP/SL: rosną ze zmiennością, TP zawsze pokrywa koszt wyjści
   assert.ok(fromTrades.volatilityPct > 4 && fromTrades.volatilityPct < 6, `zmienność ${fromTrades.volatilityPct}`);
 });
 
-test('wyjście: dynamiczne TP/SL po min. czasie; fala kupna sprzedaje tylko pozycję na plusie', () => {
+test('wyjście: dynamiczne TP/SL po min. czasie; fala kupna sprzedaje najlepszą pozycję, choćby na stracie', () => {
   // progi TP/SL mają niewielki losowy rozrzut per pozycja (±20%, patrz exitLevelJitter) — ceny tu dają zapas
   // ponad najgorszy wariant rozrzutu, żeby test nie zależał od id pozycji
   const levels = { takeProfitPct: 8, stopLossPct: 5, volatilityPct: 4, exitCostPct: 1.6 };
@@ -178,14 +200,18 @@ test('wyjście: dynamiczne TP/SL po min. czasie; fala kupna sprzedaje tylko pozy
   const winner = position({ id: 3, costSol: 0.95 }); // +5,3%
   const pick = pickFlowExit({ positions: [loser, small, winner], priceSol: 0.001, now, cfg, levelsFor: () => levels });
   assert.equal(pick?.id, 3);
-  assert.equal(pickFlowExit({ positions: [loser, small], priceSol: 0.001, now, cfg, levelsFor: () => levels }), null);
+  // bez zyskownej pozycji kontra i tak sprzedaje — tę z najmniejszą stratą (small, +1%, zamiast loser, −17%) —
+  // transakcje nie mogą stać w miejscu czekając na plus (patrz pickFlowExit)
+  assert.equal(pickFlowExit({ positions: [loser, small], priceSol: 0.001, now, cfg, levelsFor: () => levels })?.id, 2);
+  // nic do sprzedania tylko wtedy, gdy brak otwartych pozycji
+  assert.equal(pickFlowExit({ positions: [], priceSol: 0.001, now, cfg, levelsFor: () => levels }), null);
 });
 
 // --- przebieg w silniku: sesja paper na symulatorze, transakcje wstrzyknięte do feedu
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-cf-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
-after(() => {
-  stopServices(ctx);
+after(async () => {
+  await stopServices(ctx);
   ctx.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -253,6 +279,79 @@ test('silnik: liczy też transakcje z własnych portfeli, po 3 sprzedażach z rz
   assert.ok(buy, 'kupno w księdze');
 
   await ctx.coordinator.stop({ liquidate: true });
+});
+
+test('silnik: przy włączonej strategii adaptacyjnej decyzję o kupnie podejmuje evaluateFlowEntryAdaptive, kwota w granicach min–max', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowQuietEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    useAdaptiveStrategy: true,
+  });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+
+  const t = Date.now();
+  for (const ago of [3, 2, 1]) ctx.market.trades.push({ id: `ad-${ago}`, ts: t - ago * 1000, side: 'sell', usd: 60, priceUsd: 0.0001, wallet: `x${ago}`, own: false });
+  ctx.engine.evaluate();
+  assert.equal(ctx.engine.state === 'ERROR', false, `silnik w błędzie: ${ctx.engine.snapshot().lastError}`);
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length >= 1);
+  const buy = ctx.repo.listTrades({ sessionId: session.id, limit: 5 }).find((x) => x.side === 'buy')!;
+  assert.match(buy.reason, /^strategy:entry:counterflow:adapt:/, 'zakup z gałęzi adaptacyjnej');
+  const cfg = ctx.settings.get().trading;
+  assert.ok(buy.valueUsd <= cfg.maxTradeUsd + 0.01, `kwota ${buy.valueUsd} USD powyżej maksimum ${cfg.maxTradeUsd} USD`);
+
+  await ctx.coordinator.stop({ liquidate: true });
+  ctx.settings.update('trading', { useAdaptiveStrategy: false });
+});
+
+test('silnik: strategia adaptacyjna przy dużej zmienności podnosi próg sygnału — 3 sprzedaże za mało, 4 kupują', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowTriggerCount: 3,
+    flowQuietEnabled: false,
+    flowIdleEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    useAdaptiveStrategy: true,
+    adaptiveVolatilityHigh: 15,
+    adaptiveVolatilityLow: 4,
+  });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+
+  const t = Date.now();
+  const sell = (ago: number): FlowTrade => ({ id: `hv-${ago}`, ts: t - ago * 1000, side: 'sell', usd: 60, priceUsd: 0.0001, wallet: `x${ago}`, own: false });
+  ctx.market.trades.push(sell(4), sell(3), sell(2));
+  ctx.market.analysis = analysis(40); // zmienność 40% > „Wysoka zmienność od” 15% → próg 3 + 1 = 4
+  ctx.engine.evaluate();
+  assert.equal(ctx.queue.activeOrders(session.id).length, 0, '3 sprzedaże przy podniesionym progu nie powinny kupić');
+  assert.equal(ctx.engine.snapshot().flow?.triggerCount, 4, 'panel pokazuje próg po adaptacji');
+
+  ctx.market.trades.push(sell(1));
+  ctx.market.analysis = analysis(40);
+  ctx.engine.evaluate();
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length >= 1);
+  const buy = ctx.repo.listTrades({ sessionId: session.id, limit: 5 }).find((x) => x.side === 'buy')!;
+  assert.match(buy.reason, /^strategy:entry:counterflow:adapt:4_sells/);
+
+  await ctx.coordinator.stop({ liquidate: true });
+  ctx.settings.update('trading', { useAdaptiveStrategy: false });
 });
 
 test('silnik: po dłuższej bezczynności reaguje na ostatnią transakcję na rynku', async () => {
@@ -397,4 +496,101 @@ test('tryb cichy tylko luzuje progi — łagodniejsze zwykłe ustawienia zostaj�
   assert.equal(q.flowWindowSeconds, 600);
   const strict = flowConfig(cfg, true);
   assert.deepEqual([strict.flowMinTradeUsd, strict.flowTriggerCount, strict.flowWindowSeconds], [0.2, 2, 300]);
+});
+
+test('silnik: sygnał sprzedaży omija pozycję z portfela zablokowanego pod callout — sprzedaje inną, nie zawiesza się', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowTriggerCount: 1,
+    flowQuietEnabled: false,
+    flowIdleEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    minHoldSeconds: 0,
+    maxOpenPositions: 5,
+    maxPositionsPerWallet: 1,
+    minTradeUsd: 0.5,
+    maxTradeUsd: 1,
+  });
+  ctx.settings.update('risk', { maxDeployedUsd: 100, maxSessionLossUsd: 0, maxSessionLossPct: 0, maxCostsUsd: 0 });
+  const { wallet: extra } = ctx.account.addTradingWallet({ kind: 'solana', source: 'generate', label: 'Drugi' });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+  ctx.coordinator.manualBuy(1);
+  ctx.coordinator.manualBuy(1);
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 2);
+  const open = ctx.repo.listOpenPositions(session.id);
+  // portfel pozycji, którą wybrałby sygnał sprzedaży (najlepszy wynik), dostaje blokadę pod callout
+  const best = pickFlowExit({ positions: open, priceSol: ctx.market.snapshot!.priceSol, now: Date.now(), cfg: ctx.settings.get().trading, levelsFor: () => ({ takeProfitPct: 99, stopLossPct: 99, volatilityPct: 1, exitCostPct: 0 }) })!;
+  const other = open.find((p) => p.id !== best.id)!;
+  const release = ctx.queue.holdForCallout(best.walletId);
+  try {
+    ctx.market.trades.push({ id: 'held-1', ts: Date.now() - 500, side: 'buy', usd: 60, priceUsd: 0.0001, wallet: 'z9', own: false });
+    ctx.engine.evaluate();
+    const sells = ctx.queue.activeOrders(session.id).filter((o) => o.side === 'sell');
+    assert.deepEqual(sells.map((o) => o.positionId), [other.id], 'sprzedaż idzie z niezablokowanego portfela');
+    await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 1);
+    assert.equal(ctx.repo.listOpenPositions(session.id)[0]!.id, best.id, 'pozycja pod callout zostaje do publikacji');
+  } finally {
+    release();
+  }
+  await ctx.coordinator.stop({ liquidate: true });
+  await ctx.account.removeTradingWallet(extra.id);
+});
+
+test('silnik: pozycja ze sprzedażą wstrzymaną pod callout nie blokuje kupowania na innych portfelach', async () => {
+  await ctx.coordinator.init();
+  ctx.settings.update('trading', {
+    ...DEFAULT_TACTICS.counterflow,
+    flowMinTradeUsd: 50,
+    flowTriggerCount: 1,
+    flowQuietEnabled: false,
+    flowIdleEnabled: false,
+    evaluationIntervalSeconds: 300,
+    minLiquidityUsd: 0,
+    minHoldSeconds: 0,
+    maxHoldSeconds: 1,
+    buyCooldownSeconds: 0,
+    buyCooldownMaxSeconds: 0,
+    useAdaptiveStrategy: false,
+    maxOpenPositions: 5,
+    maxPositionsPerWallet: 1,
+    minTradeUsd: 0.5,
+    maxTradeUsd: 1,
+  });
+  ctx.settings.update('risk', { maxDeployedUsd: 100, maxSessionLossUsd: 0, maxSessionLossPct: 0, maxCostsUsd: 0 });
+  const { wallet: extra } = ctx.account.addTradingWallet({ kind: 'solana', source: 'generate', label: 'Drugi' });
+  const session = await ctx.coordinator.startSession({
+    tokenAddress: 'So11111111111111111111111111111111111111112',
+    mode: 'paper',
+    dataSource: 'simulated',
+    startingCapitalUsd: 10,
+  });
+  await waitFor(() => ctx.market.tradesFresh(30));
+  ctx.coordinator.manualBuy(1);
+  await waitFor(() => ctx.repo.listOpenPositions(session.id).length === 1);
+  const held = ctx.repo.listOpenPositions(session.id)[0]!;
+  const release = ctx.queue.holdForCallout(held.walletId);
+  try {
+    await sleep(1900); // po maxHoldSeconds (z rozrzutem do 1,75 s) — wyjście trafia do kolejki, ale czeka na callout
+    ctx.engine.evaluate();
+    assert.ok(ctx.queue.activeOrders(session.id).some((o) => o.side === 'sell' && o.positionId === held.id), `sprzedaż czeka w kolejce (${ctx.engine.snapshot().lastSignal})`);
+    // rynek sprzedaje → sygnał kupna; wcześniej każdy takt kończył się na „wyjściu” tej jednej pozycji
+    ctx.market.trades.push({ id: 'held-buy-1', ts: Date.now() - 500, side: 'sell', usd: 60, priceUsd: 0.0001, wallet: 'z8', own: false });
+    ctx.engine.evaluate();
+    const buys = ctx.queue.activeOrders(session.id).filter((o) => o.side === 'buy');
+    assert.equal(buys.length, 1, `kupno na drugim portfelu (${ctx.engine.snapshot().lastSignal})`);
+    assert.notEqual(buys[0]!.walletId, held.walletId);
+  } finally {
+    release();
+  }
+  await ctx.coordinator.stop({ liquidate: true });
+  await ctx.account.removeTradingWallet(extra.id);
 });

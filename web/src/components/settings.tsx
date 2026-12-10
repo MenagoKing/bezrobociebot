@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { SCENARIOS, SCENARIO_LABELS, type AppSettings, type Scenario, type SettingsSection } from '../../../shared/types.ts';
 import { api } from '../api.ts';
 import { toast, useStore } from '../store.ts';
-import { ActionButton, Panel, Toggle } from './ui.tsx';
+import { ActionButton, Panel, Toggle, InfoTip } from './ui.tsx';
 
 export type Field =
   | { key: string; label: string; type: 'number'; unit?: string; step?: number; min?: number; max?: number; help?: string; def?: number }
@@ -173,8 +173,10 @@ export function SettingsForm<K extends SettingsSection>(props: {
             <label className={`form-master ${masterOff ? '' : 'on'}`}>
               <FieldInput field={props.master} value={draft[props.master.key]} onChange={(v) => set(props.master!.key, v)} />
               <span className="form-master-text">
-                <span className="form-master-label">{props.master.label}</span>
-                {props.master.help && <span className="field-help">{props.master.help}</span>}
+                <span className="form-master-label">
+                  {props.master.label}
+                  {props.master.help && <InfoTip>{props.master.help}</InfoTip>}
+                </span>
               </span>
             </label>
           )}
@@ -198,8 +200,10 @@ export function SettingsForm<K extends SettingsSection>(props: {
                     .map((g) => (
                       <section className="set-group" key={g.title}>
                         <header className="set-group-head">
-                          <h3>{g.title}</h3>
-                          {g.desc && <p>{g.desc}</p>}
+                          <h3>
+                            {g.title}
+                            {g.desc && <InfoTip>{g.desc}</InfoTip>}
+                          </h3>
                         </header>
                         <div className="set-rows">
                           {g.fields.map((f) => {
@@ -209,12 +213,18 @@ export function SettingsForm<K extends SettingsSection>(props: {
                             return (
                               <Row className={`set-row ${wide ? 'wide' : ''} ${changed(f.key) ? 'changed' : ''}`} key={f.key}>
                                 <span className="set-row-text">
-                                  <span className="set-row-label">{f.label}</span>
-                                  {f.help && <span className="field-help">{f.help}</span>}
+                                  <span className="set-row-label">
+                                    {f.label}
+                                    {(f.help || def) && (
+                                      <InfoTip>
+                                        {f.help}
+                                        {def && <div className="muted">Domyślnie: {def}</div>}
+                                      </InfoTip>
+                                    )}
+                                  </span>
                                 </span>
                                 <span className={`set-row-ctl ${f.type === 'toggle' ? 'end' : ''}`}>
                                   <FieldInput field={f} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
-                                  {def && <span className="field-def">Domyślnie: {def}</span>}
                                 </span>
                               </Row>
                             );
@@ -230,21 +240,25 @@ export function SettingsForm<K extends SettingsSection>(props: {
             <div className={masterOff ? 'form-disabled' : ''}>
               {props.groups.map((g) => (
                 <div className="form-section" key={g.title}>
-                  <h4>{g.title}</h4>
-                  {g.desc && <p className="form-section-desc">{g.desc}</p>}
+                  <h4>
+                    {g.title}
+                    {g.desc && <InfoTip>{g.desc}</InfoTip>}
+                  </h4>
                   <div className="form-grid">
                     {g.fields.map((f) => {
                       const def = formatDefault(f);
                       return (
                         <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
-                          <span className="field-label">{f.label}</span>
+                          <span className="field-label">
+                            {f.label}
+                            {(f.help || def) && (
+                              <InfoTip>
+                                {f.help}
+                                {def && <div className="muted">Domyślnie: {def}</div>}
+                              </InfoTip>
+                            )}
+                          </span>
                           <FieldInput field={f} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
-                          {(f.help || def) && (
-                            <span className="field-help">
-                              {f.help}
-                              {def && <span className="field-def">Domyślnie: {def}</span>}
-                            </span>
-                          )}
                         </label>
                       );
                     })}

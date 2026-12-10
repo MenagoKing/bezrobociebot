@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { AppStateSnapshot, Candle, ErrorEntry, MarketAnalysis, Scenario, StreamEvent } from '../../shared/types.ts';
+import type { AppStateSnapshot, Candle, ErrorEntry, MarketAnalysis, MarketSnapshot, Position, Scenario, StreamEvent } from '../../shared/types.ts';
 import { api } from './api.ts';
 
 export interface Meta {
@@ -101,6 +101,26 @@ function upsert<T extends { id: number }>(list: T[], item: T, cap: number): T[] 
   return [item, ...list].slice(0, cap);
 }
 
+/**
+ * Wycena otwartych pozycji po bieżącej cenie — ten sam wzór co StatsService.withMarks na serwerze. Serwer wysyła
+ * position.updated tylko przy transakcjach, więc bez tego niezrealizowany wynik stałby w miejscu między nimi.
+ */
+function markPositions(positions: Position[], snapshot: MarketSnapshot | null): Position[] {
+  const priceSol = snapshot?.priceSol;
+  if (!priceSol || !positions.length) return positions;
+  return positions.map((p) => {
+    if (p.status !== 'open') return p;
+    const pnl = p.amount * priceSol - p.costSol;
+    return {
+      ...p,
+      markPriceSol: priceSol,
+      unrealizedPnlSol: pnl,
+      unrealizedPnlUsd: pnl * snapshot.solUsd,
+      unrealizedPnlPct: p.costSol > 0 ? (pnl / p.costSol) * 100 : 0,
+    };
+  });
+}
+
 export function applyEvent(ev: StreamEvent): void {
   switch (ev.type) {
     case 'market.tick':
@@ -111,7 +131,7 @@ export function applyEvent(ev: StreamEvent): void {
           if (last && last.time === ev.candle.time) candles = [...candles.slice(0, -1), ev.candle];
           else if (!last || ev.candle.time > last.time) candles = [...candles, ev.candle].slice(-MAX_CANDLES);
         }
-        return { market: { ...s.market, snapshot: ev.snapshot, candles } };
+        return { market: { ...s.market, snapshot: ev.snapshot, candles }, positions: markPositions(s.positions, ev.snapshot) };
       });
     case 'market.candles':
       return set((s) => ({ market: { ...s.market, candles: ev.replace ? ev.candles.slice(-MAX_CANDLES) : mergeCandles(s.market.candles, ev.candles) } }));
@@ -151,7 +171,10 @@ export function applyEvent(ev: StreamEvent): void {
       return set((s) => ({ trades: upsert(s.trades, ev.trade, 100) }));
     case 'position.updated':
       return set((s) => ({
-        positions: ev.position.status === 'open' ? upsert(s.positions, ev.position, 100) : s.positions.filter((p) => p.id !== ev.position.id),
+        positions:
+          ev.position.status === 'open'
+            ? upsert(s.positions, markPositions([ev.position], s.market.snapshot)[0]!, 100)
+            : s.positions.filter((p) => p.id !== ev.position.id),
       }));
     case 'stats.updated':
       return set({ stats: ev.stats });

@@ -3,6 +3,7 @@ import type {
   ArchivedWallet,
   BotLogin,
   CalloutTemplate,
+  ExecQuality,
   DataSource,
   EquityPoint,
   ErrorEntry,
@@ -19,7 +20,10 @@ import type {
   TokenInfo,
   Trade,
   TradingWallet,
+  TxMeta,
   WalletKind,
+  WalletTier,
+  SessionWalletTier,
 } from '../../../shared/types.ts';
 import type { Db } from './database.ts';
 
@@ -51,11 +55,12 @@ function mapSession(r: Row): SessionRecord {
     paperBalanceSol: Number(r.paper_balance_sol),
     rentPaidSol: Number(r.rent_paid_sol),
     summary: parseJson<SessionStats>(r.summary),
+    walletTier: r.wallet_tier === 'premium' || r.wallet_tier === 'all' ? r.wallet_tier : 'standard',
   };
 }
 
 function mapCalloutTemplate(r: Row): CalloutTemplate {
-  return { id: Number(r.id), name: String(r.name), body: String(r.body), createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
+  return { id: Number(r.id), sectionId: Number(r.section_id), name: String(r.name), body: String(r.body), createdAt: Number(r.created_at), updatedAt: Number(r.updated_at) };
 }
 
 function mapTradingWallet(r: Row): TradingWallet {
@@ -65,6 +70,7 @@ function mapTradingWallet(r: Row): TradingWallet {
     label: String(r.label),
     address: String(r.address),
     enabled: Number(r.enabled) === 1,
+    tier: r.tier === 'premium' ? 'premium' : 'standard',
     createdAt: Number(r.created_at),
   };
 }
@@ -114,6 +120,7 @@ function mapTrade(r: Row): Trade {
     tokenSymbol: r.token_symbol ? String(r.token_symbol) : undefined,
     chain: r.chain ? String(r.chain) : undefined,
     nativeSymbol: r.native_symbol ? String(r.native_symbol) : undefined,
+    exec: r.exec_json ? parseJson<ExecQuality>(r.exec_json) : null,
   };
 }
 
@@ -130,6 +137,8 @@ function mapOrder(r: Row): Order {
     attempts: Number(r.attempts),
     error: s(r.error),
     txSignature: s(r.tx_signature),
+    txMeta: r.tx_meta ? (JSON.parse(String(r.tx_meta)) as TxMeta) : null,
+    recheckUntil: n(r.recheck_until),
     tradeId: n(r.trade_id),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
@@ -303,13 +312,14 @@ export class Repository {
   }
 
   // ---------- dodatkowe portfele handlowe ----------
-  createTradingWallet(w: { kind: WalletKind; label: string; address: string; ciphertext: string }): TradingWallet {
+  createTradingWallet(w: { kind: WalletKind; label: string; address: string; ciphertext: string; tier?: WalletTier }): TradingWallet {
     const r = this.db.run(
-      'INSERT INTO trading_wallets (kind, label, address, ciphertext, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)',
+      'INSERT INTO trading_wallets (kind, label, address, ciphertext, enabled, tier, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
       w.kind,
       w.label,
       w.address,
       w.ciphertext,
+      w.tier ?? 'standard',
       Date.now(),
     );
     return this.getTradingWallet(Number(r.lastInsertRowid))!;
@@ -336,9 +346,15 @@ export class Repository {
     return r ? mapTradingWallet(r) : null;
   }
 
-  updateTradingWallet(id: number, f: { label?: string; enabled?: boolean }): void {
+  updateTradingWallet(id: number, f: { label?: string; enabled?: boolean; tier?: WalletTier }): void {
     if (f.label !== undefined) this.db.run('UPDATE trading_wallets SET label = ? WHERE id = ?', f.label, id);
     if (f.enabled !== undefined) this.db.run('UPDATE trading_wallets SET enabled = ? WHERE id = ?', f.enabled ? 1 : 0, id);
+    if (f.tier !== undefined) this.db.run('UPDATE trading_wallets SET tier = ? WHERE id = ?', f.tier, id);
+  }
+
+  /** Portfele premium (id). Portfel główny (id 0) i nieznane id są zwykłe. */
+  premiumWalletIds(): Set<number> {
+    return new Set(this.db.all<Row>("SELECT id FROM trading_wallets WHERE tier = 'premium'").map((r) => Number(r.id)));
   }
 
   deleteTradingWallet(id: number): void {
@@ -374,9 +390,81 @@ export class Repository {
     this.db.run('DELETE FROM bot_logins WHERE address = ?', address);
   }
 
-  // ---------- szablony calloutów ----------
-  listCalloutTemplates(): CalloutTemplate[] {
-    return this.db.all<Row>('SELECT * FROM callout_snippets ORDER BY updated_at DESC, id DESC').map(mapCalloutTemplate);
+  // ---------- nazwa i platforma portfela ----------
+  listWalletMeta(): { names: Record<string, string>; sources: Record<string, string>; fomoUsers: Record<string, string>; groups: Record<string, string> } {
+    const names: Record<string, string> = {};
+    const sources: Record<string, string> = {};
+    const fomoUsers: Record<string, string> = {};
+    const groups: Record<string, string> = {};
+    for (const r of this.db.all<Row>('SELECT address, name, source, fomo_user, wallet_group FROM wallet_meta')) {
+      if (r.wallet_group) groups[String(r.address)] = String(r.wallet_group);
+      if (r.fomo_user) fomoUsers[String(r.address)] = String(r.fomo_user);
+      if (r.name) names[String(r.address)] = String(r.name);
+      if (r.source) sources[String(r.address)] = String(r.source);
+    }
+    return { names, sources, fomoUsers, groups };
+  }
+
+  /** undefined = bez zmiany, null = usunięcie. */
+  setWalletMeta(address: string, f: { name?: string | null; source?: string | null; fomoUser?: string | null; group?: string | null }): void {
+    const key = address.toLowerCase();
+    const cur = this.db.get<Row>('SELECT name, source, fomo_user, wallet_group FROM wallet_meta WHERE address = ?', key);
+    const name = f.name !== undefined ? f.name : s(cur?.name);
+    const source = f.source !== undefined ? f.source : s(cur?.source);
+    const fomoUser = f.fomoUser !== undefined ? f.fomoUser : s(cur?.fomo_user);
+    const group = f.group !== undefined ? f.group : s(cur?.wallet_group);
+    if (!name && !source && !fomoUser && !group) {
+      this.db.run('DELETE FROM wallet_meta WHERE address = ?', key);
+      return;
+    }
+    this.db.run(
+      'INSERT INTO wallet_meta (address, name, source, fomo_user, wallet_group, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(address) DO UPDATE SET name = excluded.name, source = excluded.source, fomo_user = excluded.fomo_user, wallet_group = excluded.wallet_group, updated_at = excluded.updated_at',
+      key,
+      name || null,
+      source || null,
+      fomoUser || null,
+      group || null,
+      Date.now(),
+    );
+  }
+
+  // ---------- sekcje szablonów calloutów (każda: własne szablony i zdjęcia) ----------
+  listCalloutSections(): { id: number; name: string; templates: number }[] {
+    return this.db
+      .all<Row>('SELECT s.id, s.name, (SELECT count(*) FROM callout_snippets t WHERE t.section_id = s.id) AS n FROM callout_sections s ORDER BY s.id')
+      .map((r) => ({ id: Number(r.id), name: String(r.name), templates: Number(r.n) }));
+  }
+
+  createCalloutSection(name: string): number {
+    return Number(this.db.run('INSERT INTO callout_sections (name, created_at) VALUES (?, ?)', name, Date.now()).lastInsertRowid);
+  }
+
+  renameCalloutSection(id: number, name: string): boolean {
+    return this.db.run('UPDATE callout_sections SET name = ? WHERE id = ?', name, id).changes > 0;
+  }
+
+  /** Usuwa sekcję razem z jej szablonami (zdjęcia usuwa CalloutImageStore). */
+  deleteCalloutSection(id: number): void {
+    this.db.tx(() => {
+      this.db.run('DELETE FROM callout_snippets WHERE section_id = ?', id);
+      this.db.run('DELETE FROM callout_sections WHERE id = ?', id);
+    });
+  }
+
+  /** Aktywna sekcja — z niej losuje bot i panel; gdy zapisanej już nie ma, pierwsza. */
+  activeCalloutSection(): number {
+    const ids = this.listCalloutSections().map((x) => x.id);
+    const saved = Number(this.getMeta('callout.section'));
+    return ids.includes(saved) ? saved : (ids[0] ?? 1);
+  }
+
+  setActiveCalloutSection(id: number): void {
+    this.setMeta('callout.section', String(id));
+  }
+
+  // ---------- szablony calloutów (bez podanej sekcji: aktywna) ----------
+  listCalloutTemplates(section = this.activeCalloutSection()): CalloutTemplate[] {
+    return this.db.all<Row>('SELECT * FROM callout_snippets WHERE section_id = ? ORDER BY updated_at DESC, id DESC', section).map(mapCalloutTemplate);
   }
 
   getCalloutTemplate(id: number): CalloutTemplate | null {
@@ -384,10 +472,17 @@ export class Repository {
     return r ? mapCalloutTemplate(r) : null;
   }
 
-  createCalloutTemplate(t: { name: string; body: string }): CalloutTemplate {
+  createCalloutTemplate(t: { name: string; body: string }, section = this.activeCalloutSection()): CalloutTemplate {
     const now = Date.now();
-    const r = this.db.run('INSERT INTO callout_snippets (name, body, created_at, updated_at) VALUES (?, ?, ?, ?)', t.name, t.body, now, now);
+    const r = this.db.run('INSERT INTO callout_snippets (name, body, section_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', t.name, t.body, section, now, now);
     return this.getCalloutTemplate(Number(r.lastInsertRowid))!;
+  }
+
+  /** Dodanie masowe (same treści) w jednej transakcji; od końca, żeby lista pokazała je w kolejności wklejenia. */
+  createCalloutTemplates(bodies: string[], section = this.activeCalloutSection()): void {
+    this.db.tx(() => {
+      for (const body of [...bodies].reverse()) this.createCalloutTemplate({ name: '', body }, section);
+    });
   }
 
   updateCalloutTemplate(id: number, t: { name: string; body: string }): CalloutTemplate | null {
@@ -431,11 +526,12 @@ export class Repository {
     startSolUsd: number;
     paperBalanceSol: number;
     configSnapshot: unknown;
+    walletTier?: SessionWalletTier;
   }): SessionRecord {
     const { lastInsertRowid } = this.db.run(
       `INSERT INTO sessions (chain, native_symbol, token_address, token_name, token_symbol, pair_address, token_json, mode, data_source,
-        status, started_at, start_capital_sol, start_capital_usd, start_sol_usd, paper_balance_sol, config_snapshot)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
+        status, started_at, start_capital_sol, start_capital_usd, start_sol_usd, paper_balance_sol, config_snapshot, wallet_tier)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)`,
       d.token.chain,
       d.token.nativeSymbol,
       d.token.address,
@@ -451,6 +547,7 @@ export class Repository {
       d.startSolUsd,
       d.paperBalanceSol,
       JSON.stringify(d.configSnapshot),
+      d.walletTier ?? 'standard',
     );
     return this.getSession(lastInsertRowid)!;
   }
@@ -482,6 +579,8 @@ export class Repository {
       'paperBalanceSol',
       'rentPaidSol',
       'summary',
+      'startCapitalSol',
+      'startCapitalUsd',
     ]);
     return this.getSession(id)!;
   }
@@ -545,8 +644,8 @@ export class Repository {
   insertTrade(t: Omit<Trade, 'id' | 'tokenSymbol'>): Trade {
     const { lastInsertRowid } = this.db.run(
       `INSERT INTO trades (session_id, position_id, side, ts, price_sol, price_usd, amount, value_sol, value_usd,
-        fee_sol, network_fee_sol, sol_usd, tx_signature, mode, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        fee_sol, network_fee_sol, sol_usd, tx_signature, mode, reason, exec_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.sessionId,
       t.positionId,
       t.side,
@@ -562,6 +661,7 @@ export class Repository {
       t.txSignature,
       t.mode,
       t.reason,
+      t.exec ? JSON.stringify(t.exec) : null,
     );
     return this.listTrades({ id: lastInsertRowid })[0]!;
   }
@@ -624,11 +724,32 @@ export class Repository {
       'attempts',
       'error',
       'txSignature',
+      'txMeta',
+      'recheckUntil',
       'tradeId',
       'nextAttemptAt',
       'updatedAt',
     ]);
     return this.getOrder(id)!;
+  }
+
+  /** Nieudane zlecenia o niepewnym wyniku, które bot nadal sam sprawdza (okno jeszcze trwa). */
+  listRecheckOrders(now: number): Order[] {
+    return this.db
+      .all<Row>("SELECT * FROM orders WHERE status = 'failed' AND tx_signature IS NOT NULL AND recheck_until > ? ORDER BY id", now)
+      .map(mapOrder);
+  }
+
+  /** Zlecenia o niepewnym wyniku do panelu: nieudane z oknem sprawdzania (także po jego końcu) i uzgadniane właśnie teraz. */
+  listUncertainOrders(limit = 100): Order[] {
+    return this.db
+      .all<Row>(
+        `SELECT * FROM orders WHERE tx_signature IS NOT NULL AND (
+           (status = 'failed' AND recheck_until IS NOT NULL) OR (status = 'executing' AND error LIKE 'wynik niepewny%')
+         ) ORDER BY id DESC LIMIT ?`,
+        limit,
+      )
+      .map(mapOrder);
   }
 
   nextPendingOrder(now: number): Order | null {
@@ -658,8 +779,10 @@ export class Repository {
     return rows.map(mapOrder);
   }
 
-  nextPendingAttemptAt(): number | null {
-    return n(this.db.get<Row>("SELECT MIN(next_attempt_at) AS t FROM orders WHERE status = 'pending'")?.t);
+  /** Najbliższy termin startu oczekującego zlecenia; z `after` — tylko terminy późniejsze niż podany moment. */
+  nextPendingAttemptAt(after?: number): number | null {
+    if (after === undefined) return n(this.db.get<Row>("SELECT MIN(next_attempt_at) AS t FROM orders WHERE status = 'pending'")?.t);
+    return n(this.db.get<Row>("SELECT MIN(next_attempt_at) AS t FROM orders WHERE status = 'pending' AND next_attempt_at > ?", after)?.t);
   }
 
   listOrders(q: { sessionId?: number; statuses?: OrderStatus[]; limit?: number } = {}): Order[] {

@@ -9,8 +9,8 @@ import { sleep } from '../src/core/util.ts';
 // Pełny przebieg sesji paper na symulowanym rynku: koordynator → kolejka → wykonawca → księga → statystyki.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-test-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
-after(() => {
-  stopServices(ctx);
+after(async () => {
+  await stopServices(ctx);
   ctx.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

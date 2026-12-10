@@ -1,4 +1,4 @@
-import type { Money, Position, SessionRecord, SessionStats } from '../../../shared/types.ts';
+import type { ExecutionSummary, Money, Position, SessionRecord, SessionStats, Trade } from '../../../shared/types.ts';
 import type { Repository } from '../db/repository.ts';
 import type { MarketService } from '../market/marketService.ts';
 
@@ -24,14 +24,22 @@ export class StatsService {
     const open = positions.filter((p) => p.status === 'open');
     const closed = positions.filter((p) => p.status === 'closed');
     const positionsValueSol = open.reduce((a, p) => a + p.amount * priceSol, 0);
-    const balanceSol = opts.balanceSol ?? (session.mode === 'paper' ? session.paperBalanceSol : session.startCapitalSol);
-    const currentSol = balanceSol + positionsValueSol;
+    // live: saldo to suma sald portfeli z RPC; `null` = nieznane (błąd RPC, nieaktualne dane). Wtedy liczymy
+    // „jak gdyby” od kapitału startowego, ale oznaczamy wynik jako niepewny — limity ryzyka nie mogą na nim polegać.
+    const balanceKnown = session.mode === 'paper' || typeof opts.balanceSol === 'number';
     const realizedSol = closed.reduce((a, p) => a + (p.realizedPnlSol ?? 0), 0);
+    // saldo nieznane (live): szacunek z księgi — kapitał startowy + zrealizowany wynik − koszt otwartych pozycji.
+    // Wcześniej brany był sam kapitał startowy, a do niego wartość otwartych pozycji, czyli te same środki dwa razy
+    // (sesja 86: +0,257 BNB „szacunku” przy −0,065 BNB zrealizowanej straty)
+    const ledgerBalanceSol = session.startCapitalSol + realizedSol - open.reduce((a, p) => a + p.costSol, 0);
+    const balanceSol = opts.balanceSol ?? (session.mode === 'paper' ? session.paperBalanceSol : ledgerBalanceSol);
+    const currentSol = balanceSol + positionsValueSol;
     const realizedUsd = closed.reduce((a, p) => a + (p.realizedPnlUsd ?? 0), 0);
     const unrealizedSol = open.reduce((a, p) => a + (p.amount * priceSol - p.costSol), 0);
     const platformFeesSol = trades.reduce((a, t) => a + t.feeSol, 0);
     const networkFeesSol = trades.reduce((a, t) => a + t.networkFeeSol, 0);
     const volumeSol = trades.reduce((a, t) => a + t.valueSol, 0);
+    const buyVolumeSol = trades.reduce((a, t) => a + (t.side === 'buy' ? t.valueSol : 0), 0);
     const end = session.endedAt ?? Date.now();
     const totalPnlSol = currentSol - session.startCapitalSol;
 
@@ -54,11 +62,15 @@ export class StatsService {
       wins: closed.filter((p) => (p.realizedPnlSol ?? 0) >= 0).length,
       losses: closed.filter((p) => (p.realizedPnlSol ?? 0) < 0).length,
       totalVolume: m(volumeSol),
+      buyVolume: m(buyVolumeSol),
+      sellVolume: m(volumeSol - buyVolumeSol),
       avgTrade: m(trades.length ? volumeSol / trades.length : 0),
       openPositions: open.length,
       durationSec: Math.max(0, Math.round((end - session.startedAt) / 1000)),
       solUsd,
       nativeSymbol: session.nativeSymbol,
+      balanceKnown,
+      execution: executionSummary(closed, trades, solUsd),
     };
   }
 
@@ -78,4 +90,24 @@ export class StatsService {
       };
     });
   }
+}
+
+const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+
+/** Koszt obrotu: średni wynik pozycji i składniki z pomiaru wycena → wykonanie (transakcje z `exec`). */
+export function executionSummary(closed: Position[], trades: Trade[], solUsd: number): ExecutionSummary {
+  const m = trades.filter((t) => t.exec);
+  // koszt poślizgu: sprzedaż — brakujące lamporty; kupno — część wydanej kwoty odpowiadająca brakującym tokenom
+  const slipSol = m.reduce((a, t) => a + (t.side === 'sell' ? (Number(t.exec!.quoteOut) - Number(t.exec!.actualOut)) / 1e9 : (t.valueSol * t.exec!.slipPct) / 100), 0);
+  const fees = m.filter((t) => t.exec!.feeSol !== null && t.valueSol > 0);
+  return {
+    avgRoundTripPct: mean(closed.filter((p) => p.costSol > 0).map((p) => ((p.realizedPnlSol ?? 0) / p.costSol) * 100)),
+    measured: m.length,
+    avgSlipPct: mean(m.map((t) => t.exec!.slipPct)),
+    slipCost: { sol: slipSol, usd: slipSol * solUsd },
+    avgFeePct: mean(fees.map((t) => (t.exec!.feeSol! / t.valueSol) * 100)),
+    avgImpactPct: mean(m.map((t) => t.exec!.impactPct).filter((x): x is number => x !== null)),
+    avgQuoteToFillMs: mean(m.map((t) => t.exec!.quoteToFillMs)),
+    slippageBps: m[0]?.exec?.slippageBps ?? null,
+  };
 }

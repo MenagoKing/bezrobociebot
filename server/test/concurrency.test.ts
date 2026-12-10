@@ -10,8 +10,8 @@ import { sleep } from '../src/core/util.ts';
 // w jednym cyklu oceny (wachlarz), nie tylko na jednym — i kolejka ma je wykonać równolegle, nie po kolei.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-concurrency-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
-after(() => {
-  stopServices(ctx);
+after(async () => {
+  await stopServices(ctx);
   ctx.db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

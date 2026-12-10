@@ -4,7 +4,7 @@ import { DEFAULT_TACTICS } from '../../../shared/tactics.ts';
 import { api } from '../api.ts';
 import { FieldInput, SettingsForm, type FieldGroup } from '../components/settings.tsx';
 import { matchesTactic, useTactics, type Tactic } from '../components/Playzone.tsx';
-import { ActionButton, PageHeader, Panel, Tabs } from '../components/ui.tsx';
+import { ActionButton, InfoTip, PageHeader, Panel, Tabs } from '../components/ui.tsx';
 import { toast, useStore } from '../store.ts';
 
 const GROUPS: FieldGroup[] = [
@@ -68,6 +68,14 @@ const FLOW_GROUPS: FieldGroup[] = [
     fields: [
       { key: 'flowIdleEnabled', label: 'Reaguj po bezczynności', type: 'toggle', help: 'Gdy długo nie ma sygnału, bot sam zareaguje na ostatnią znaną transakcję na rynku' },
       { key: 'flowIdleSeconds', label: 'Bezczynność dłuższa niż', type: 'number', unit: 's', step: 10, min: 5, help: 'Po tylu sekundach bez sygnału' },
+    ],
+  },
+  {
+    title: 'Cel wolumenu 24h',
+    desc: 'Bot sam zwiększa częstotliwość i wielkość transakcji, by osiągnąć zadany wolumen dobowy. Włącznik jest w zakładce Sesja.',
+    fields: [
+      { key: 'volumeTargetUsd', label: 'Docelowy wolumen 24h', type: 'number', unit: 'USD', step: 1000, min: 0 },
+      { key: 'volumeTargetMaxSlippagePct', label: 'Maks. poślizg', type: 'number', unit: '%', step: 0.1, min: 0, help: 'Bot nie przepłaci więcej niż ten % ceny rynkowej' },
     ],
   },
 ];
@@ -208,9 +216,11 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
   const save = async () => {
     setError(null);
     try {
-      await api.put('/api/settings/tactics', { ...allSets, [tactic.id]: draft });
+      // włącznik celu wolumenu zmienia się w zakładce Sesja — starszy szkic nie może go cofnąć
+      const next = { ...draft, volumeTargetEnabled: tactic.set.volumeTargetEnabled };
+      await api.put('/api/settings/tactics', { ...allSets, [tactic.id]: next });
       // aktywna taktyka: bot od razu przechodzi na nowe reguły
-      if (isActive) await api.put('/api/settings/trading', { ...trading, ...draft });
+      if (isActive) await api.put('/api/settings/trading', { ...trading, ...next });
       setDirty(false);
       toast(isActive ? `Zapisano „${tactic.name}” — bot używa już nowych reguł` : `Zapisano „${tactic.name}”`, 'ok');
     } catch (err) {
@@ -233,6 +243,17 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
           {isActive && <span className="pz-badge">aktywna</span>}
         </span>
       }
+      info={
+        <>
+          {tactic.desc}
+          {draft.entryMode === 'counterflow' && (
+            <p style={{ margin: '8px 0 0' }}>
+              Take profit i stop loss bot wylicza sam przy każdej ocenie: ze zmienności ceny (świece albo rozrzut cen ostatnich transakcji) i kosztów wyjścia (prowizja, poślizg, opłata sieci). TP zawsze pokrywa koszty, a na cichym
+              rynku jest ciaśniejszy (maks. 12%). Twardy stop loss z Ustawień działa niezależnie.
+            </p>
+          )}
+        </>
+      }
       actions={
         <>
           {!isActive && (
@@ -251,16 +272,9 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
         </>
       }
     >
-      <div className="st-desc muted">{tactic.desc}</div>
       {error && (
         <div className="err-box" style={{ marginBottom: 12 }}>
           {error}
-        </div>
-      )}
-      {draft.entryMode === 'counterflow' && (
-        <div className="info-box small" style={{ marginBottom: 12 }}>
-          Take profit i stop loss bot wylicza sam przy każdej ocenie: ze zmienności ceny (świece albo rozrzut cen ostatnich transakcji) i kosztów wyjścia (prowizja, poślizg, opłata sieci). TP zawsze pokrywa koszty, a na
-          cichym rynku jest ciaśniejszy (maks. 12%). Twardy stop loss z Ustawień działa niezależnie.
         </div>
       )}
       <div className="form-tabs">
@@ -274,9 +288,11 @@ function TacticEditor({ tactic }: { tactic: Tactic }) {
             <div className="form-grid form-aligned">
               {g.fields.map((f) => (
                 <label className="field" key={f.key} style={f.type === 'scenarios' ? { gridColumn: '1 / -1' } : undefined}>
-                  <span className="field-label">{f.label}</span>
+                  <span className="field-label">
+                    {f.label}
+                    {'help' in f && f.help && <InfoTip>{f.help}</InfoTip>}
+                  </span>
                   <FieldInput field={f} value={(draft as unknown as Record<string, unknown>)[f.key]} onChange={(v) => set(f.key, v)} />
-                  {'help' in f && f.help && <span className="field-help">{f.help}</span>}
                 </label>
               ))}
             </div>
@@ -310,7 +326,7 @@ export function Strategy() {
         <ActionButton className="btn-lg" onClick={() => api.post('/api/settings/tactics/reset')} success="Przywrócono domyślne taktyki">
           Przywróć domyślne taktyki
         </ActionButton>
-        <span className="small muted">Przywraca wartości wszystkich taktyk. Nie zmienia aktualnie używanych ustawień bota.</span>
+        <InfoTip>Przywraca wartości wszystkich taktyk. Nie zmienia aktualnie używanych ustawień bota.</InfoTip>
       </div>
     </div>
   );

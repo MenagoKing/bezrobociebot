@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useStore } from '../store.ts';
+import { InfoTip } from '../components/ui.tsx';
 import { MarketDynamics } from './MarketDynamics.tsx';
 import { Statistics } from './Statistics.tsx';
 import { SystemConnections, SystemMonitoring } from './System.tsx';
-import { RiskSettings, StrategySettings } from './TradingConfig.tsx';
+import type { WalletTier } from '../../../shared/types.ts';
+import { CalloutHoldSettings } from '../components/CalloutHoldSettings.tsx';
+import { PremiumRiskSettings, PremiumStrategySettings, RiskSettings, StrategySettings } from './TradingConfig.tsx';
 
 /** Ikony liniowe (24×24, kolor z currentColor) — spójne z resztą panelu, bez emotek. */
 function SvgIcon({ children }: { children: ReactNode }) {
@@ -57,7 +60,7 @@ const ICONS = {
   ),
 };
 
-export type SettingsSectionId = 'strategy' | 'risk' | 'market' | 'stats' | 'monitoring' | 'connections';
+export type SettingsSectionId = 'strategy' | 'risk' | 'callouts' | 'market' | 'stats' | 'monitoring' | 'connections';
 
 interface Section {
   id: SettingsSectionId;
@@ -67,6 +70,8 @@ interface Section {
   /** krótko: co tu znajdziesz */
   desc: string;
   render: () => ReactNode;
+  /** wersja dla portfeli premium; brak = sekcja wspólna dla zwykłych i premium */
+  renderPremium?: () => ReactNode;
 }
 
 const SECTIONS: Section[] = [
@@ -77,6 +82,7 @@ const SECTIONS: Section[] = [
     title: 'Handel',
     desc: 'Kwoty, pozycje, wejście i wyjście',
     render: () => <StrategySettings />,
+    renderPremium: () => <PremiumStrategySettings />,
   },
   {
     id: 'risk',
@@ -85,6 +91,20 @@ const SECTIONS: Section[] = [
     title: 'Ryzyko',
     desc: 'Limity strat i bezpieczeństwo',
     render: () => <RiskSettings />,
+    renderPremium: () => <PremiumRiskSettings />,
+  },
+  {
+    id: 'callouts',
+    group: 'Bot',
+    icon: (
+      <SvgIcon>
+        <path d="M3 11l18-5v12L3 14v-3z" />
+        <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+      </SvgIcon>
+    ),
+    title: 'Callouty',
+    desc: 'Pozycje pod callouty FOMO',
+    render: () => <CalloutHoldSettings />,
   },
   {
     id: 'market',
@@ -129,8 +149,16 @@ function readSection(): SettingsSectionId {
   return sub && IDS.has(sub) ? sub : 'strategy';
 }
 
+const TIER_KEY = 'soldesk.settingsTier';
+
 export function Settings() {
   const [active, setActive] = useState<SettingsSectionId>(readSection);
+  /** czyje ustawienia edytujemy: portfele zwykłe (małe kwoty) albo premium (własne kwoty i limity) */
+  const [tier, setTierState] = useState<WalletTier>(() => (localStorage.getItem(TIER_KEY) === 'premium' ? 'premium' : 'standard'));
+  const setTier = (t: WalletTier) => {
+    setTierState(t);
+    localStorage.setItem(TIER_KEY, t);
+  };
   const errors = useStore((s) => s.health?.unacknowledgedErrors ?? 0);
 
   useEffect(() => {
@@ -149,8 +177,22 @@ export function Settings() {
   return (
     <>
       <div>
-        <h1 className="page-title">Ustawienia</h1>
-        <div className="page-sub">Wybierz, co chcesz zmienić. Zmiany działają od razu — bez restartu.</div>
+        <h1 className="page-title">
+          Ustawienia
+          <InfoTip>Wybierz, co chcesz zmienić. Zmiany działają od razu — bez restartu.</InfoTip>
+        </h1>
+      </div>
+
+      {/* zwykłe / premium — portfele premium mają własne kwoty i limity (Handel, Ryzyko), reszta jest wspólna */}
+      <div className="row" style={{ gap: 10 }}>
+        <div className="seg" role="tablist" aria-label="Rodzaj portfeli">
+          {(['standard', 'premium'] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={tier === t} className={tier === t ? 'on' : ''} onClick={() => setTier(t)}>
+              {t === 'premium' ? 'Portfele premium' : 'Portfele zwykłe'}
+            </button>
+          ))}
+        </div>
+        <InfoTip>{tier === 'premium' ? 'Kwoty i limity dla portfeli premium (Handel, Ryzyko). Pozostałe sekcje są wspólne.' : 'Ustawienia portfeli zwykłych i wspólne dla wszystkich.'}</InfoTip>
       </div>
 
       {/* wybór sekcji — zwarte kafle pogrupowane tematycznie */}
@@ -180,7 +222,10 @@ export function Settings() {
       </nav>
 
       <section className="settings-content">
-        <div className="settings-body">{section.render()}</div>
+        <div className="settings-body" key={`${section.id}-${tier}`}>
+          {tier === 'premium' && !section.renderPremium && <div className="small muted" style={{ marginBottom: 10 }}>Ta sekcja jest wspólna dla portfeli zwykłych i premium.</div>}
+          {tier === 'premium' && section.renderPremium ? section.renderPremium() : section.render()}
+        </div>
       </section>
     </>
   );

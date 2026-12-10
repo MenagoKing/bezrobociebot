@@ -39,7 +39,7 @@ export class PaperExecutor implements Executor {
     const t = this.settings.get().trading;
     const market = this.currentPrice();
     const fillPrice = market * (1 + t.paperSlippagePct / 100);
-    const feeSol = valueSol * (t.paperPlatformFeePct / 100);
+    const feeSol = valueSol * (this.chains.paperPlatformFeePct(ctx.session.chain) / 100);
     const amount = (valueSol - feeSol) / fillPrice;
     return {
       amount,
@@ -60,7 +60,7 @@ export class PaperExecutor implements Executor {
     const market = this.currentPrice();
     const fillPrice = market * (1 - t.paperSlippagePct / 100);
     const gross = position.amount * fillPrice;
-    const feeSol = gross * (t.paperPlatformFeePct / 100);
+    const feeSol = gross * (this.chains.paperPlatformFeePct(ctx.session.chain) / 100);
     const valueSol = gross - feeSol;
     return {
       amount: position.amount,

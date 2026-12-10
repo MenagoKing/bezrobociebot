@@ -29,10 +29,12 @@ export class ErrorMonitor {
     const now = Date.now();
     const throttle = opts.throttleMs ?? 30_000;
     const last = this.lastByKey.get(key);
+    // ten sam błąd w oknie dławienia nie trafia ani do bazy, ani do logu — inaczej powtarzalne błędy (np. HTTP 429
+    // co kilka sekund) zapełniały plik logu dziesiątkami tysięcy identycznych linii
+    if (last && now - last < throttle) return;
     const logPayload = { source, context: opts.context };
     if (level === 'error') logger.error(logPayload, message);
     else logger.warn(logPayload, message);
-    if (last && now - last < throttle) return;
     this.lastByKey.set(key, now);
     if (this.lastByKey.size > 500) this.lastByKey.clear();
     try {

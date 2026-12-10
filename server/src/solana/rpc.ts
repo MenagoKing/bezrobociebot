@@ -69,6 +69,23 @@ export class SolanaRpc {
     return out;
   }
 
+  /** Surowe konta (właściciel-program, lamporty, dane) — po 100 adresów na zapytanie; null = konta nie ma. */
+  async getMultipleAccountsRaw(addresses: string[]): Promise<({ owner: string; lamports: number; data: Buffer } | null)[]> {
+    const out: ({ owner: string; lamports: number; data: Buffer } | null)[] = [];
+    for (let i = 0; i < addresses.length; i += 100) {
+      const chunk = addresses.slice(i, i + 100);
+      const r = await this.call<{ value: ({ owner: string; lamports: number; data: [string, string] } | null)[] }>('getMultipleAccounts', [
+        chunk,
+        { commitment: 'confirmed', encoding: 'base64' },
+      ]);
+      for (let j = 0; j < chunk.length; j++) {
+        const a = r.value[j];
+        out.push(a ? { owner: a.owner, lamports: a.lamports, data: Buffer.from(a.data[0], 'base64') } : null);
+      }
+    }
+    return out;
+  }
+
   /** Suma sald tokena (wszystkie konta danego właściciela dla danego minta). */
   async getTokenBalance(owner: string, mint: string): Promise<{ raw: bigint; ui: number; decimals: number }> {
     const r = await this.call<{
@@ -84,6 +101,24 @@ export class SolanaRpc {
     return { raw, ui: Number(raw) / 10 ** decimals, decimals };
   }
 
+  /** Konta tokena danego minta należące do właściciela — z programem (SPL Token / Token-2022), rentem i saldem. */
+  async getTokenAccounts(owner: string, mint: string): Promise<{ address: string; programId: string; lamports: number; amountRaw: bigint }[]> {
+    const r = await this.call<{
+      value: { pubkey: string; account: { lamports: number; owner: string; data: { parsed: { info: { tokenAmount: { amount: string } } } } } }[];
+    }>('getTokenAccountsByOwner', [owner, { mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+    return r.value.map((v) => ({
+      address: v.pubkey,
+      programId: v.account.owner,
+      lamports: v.account.lamports,
+      amountRaw: BigInt(v.account.data.parsed.info.tokenAmount.amount),
+    }));
+  }
+
+  async getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+    const r = await this.call<{ value: { blockhash: string; lastValidBlockHeight: number } }>('getLatestBlockhash', [{ commitment: 'confirmed' }]);
+    return r.value;
+  }
+
   async sendTransaction(base64Tx: string): Promise<string> {
     return this.call<string>('sendTransaction', [
       base64Tx,
@@ -92,11 +127,26 @@ export class SolanaRpc {
   }
 
   async getSignatureStatus(signature: string): Promise<{ confirmationStatus: string | null; err: unknown } | null> {
-    const r = await this.call<{ value: ({ confirmationStatus: string | null; err: unknown } | null)[] }>(
-      'getSignatureStatuses',
-      [[signature], { searchTransactionHistory: true }],
-    );
-    return r.value[0] ?? null;
+    const [status] = await this.getSignatureStatuses([signature]);
+    return status ?? null;
+  }
+
+  /**
+   * Status wielu podpisów w jednym zapytaniu (limit węzła ok. 256/zapytanie — przy wielu portfelach handlujących
+   * naraz to jedno zapytanie zamiast N, patrz SignatureConfirmer, który z tego korzysta do potwierdzania transakcji).
+   */
+  async getSignatureStatuses(signatures: string[]): Promise<({ confirmationStatus: string | null; err: unknown } | null)[]> {
+    if (signatures.length === 0) return [];
+    const out: ({ confirmationStatus: string | null; err: unknown } | null)[] = [];
+    for (let i = 0; i < signatures.length; i += 256) {
+      const chunk = signatures.slice(i, i + 256);
+      const r = await this.call<{ value: ({ confirmationStatus: string | null; err: unknown } | null)[] }>(
+        'getSignatureStatuses',
+        [chunk, { searchTransactionHistory: true }],
+      );
+      out.push(...r.value);
+    }
+    return out;
   }
 
   async getBlockHeight(): Promise<number> {

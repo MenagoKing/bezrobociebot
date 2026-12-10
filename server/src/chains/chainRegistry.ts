@@ -45,6 +45,13 @@ export class ChainRegistry {
     return this.evmConfig(chain)?.paperGasFeeNative ?? 0;
   }
 
+  /** Prowizja platformy w symulacji (%): dla sieci EVM własna z konfiguracji sieci, inaczej globalna z ustawień handlu. */
+  paperPlatformFeePct(chain: string): number {
+    const t = this.settings.get().trading;
+    if (this.isSolana(chain)) return t.paperPlatformFeePct;
+    return this.evmConfig(chain)?.paperPlatformFeePct ?? t.paperPlatformFeePct;
+  }
+
   /** Rezerwa waluty natywnej, której bot nie wydaje (na opłaty). */
   gasReserve(chain: string): number {
     if (this.isSolana(chain)) return this.settings.get().risk.solReserve;

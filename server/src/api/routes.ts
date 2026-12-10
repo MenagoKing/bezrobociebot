@@ -3,15 +3,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { type AppStateSnapshot, type SettingsSection, type Trade } from '../../../shared/types.ts';
+import { CALLOUT_SECTION_MAX_COUNT, CALLOUT_TEMPLATE_MAX_COUNT, CALLOUT_TEMPLATE_MAX_LENGTH } from '../../../shared/calloutTemplates.ts';
+import { CALLOUT_IMAGE_MAX_BYTES } from '../../../shared/calloutImages.ts';
+import { FOMO_USER_RE } from '../../../shared/fomoProfile.ts';
+import { SESSION_WALLET_TIERS, WALLET_TIERS, type AppStateSnapshot, type CalloutSections, type SettingsSection, type Trade } from '../../../shared/types.ts';
 import type { AppContext } from '../app.ts';
 import { DEFAULT_SETTINGS, formatZodError } from '../config/schema.ts';
 import { LIVE_CONFIRM_PHRASE } from '../engine/trading.ts';
 import { openExternal } from '../core/openExternal.ts';
 import { CHART_TFS } from '../market/chartCandles.ts';
 import { UserError } from '../core/util.ts';
+import { looksLikePrivateRpc } from '../evm/evmClients.ts';
 import { WALLET_SECRETS } from '../services/accountService.ts';
 import { registerCalloutRoutes } from '../services/pumpCalloutBrowser.ts';
+import { registerGmgnCalloutRoutes } from '../services/gmgmCalloutBot.ts';
+import { registerFomoCalloutRoutes } from '../services/fomoCalloutBot.ts';
+import { registerFomoUsdcRoutes } from '../services/fomoUsdc.ts';
+import { registerBnbUsdcRoutes } from '../services/bnbUsdc.ts';
+import { manualCalloutRule, registerCalloutAutoRoutes } from '../services/calloutAuto.ts';
+import { isEvmAddress } from '../market/provider.ts';
+import type { CalloutHoldDeps } from '../services/calloutPositionGuard.ts';
 
 function parse<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
   const r = schema.safeParse(data ?? {});
@@ -106,6 +117,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
         dataSource: z.enum(['live']).default('live'),
         startingCapitalUsd: z.number().positive().optional(),
         confirmPhrase: z.string().optional(),
+        walletTier: z.enum(SESSION_WALLET_TIERS).default('standard'),
+        walletPlatform: z.enum(['all', 'pumpfun', 'gmgn', 'fomo']).default('all'),
       }),
       req.body,
     );
@@ -130,9 +143,32 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.put('/api/settings/:section', async (req) => {
     const { section } = req.params as { section: SettingsSection };
     if (!SECTIONS.includes(section)) throw new UserError('Nieznana sekcja', 404);
+    if (section === 'evm') {
+      // adres z kluczem API nie może trafić do ustawień jawnym tekstem — ma osobne, szyfrowane pole
+      const chains = (req.body as { chains?: { key?: unknown; rpcUrl?: unknown }[] } | null)?.chains ?? [];
+      const leaked = chains.find((c) => typeof c?.rpcUrl === 'string' && looksLikePrivateRpc(c.rpcUrl));
+      if (leaked) {
+        throw new UserError(`Adres RPC sieci ${String(leaked.key)} zawiera klucz API — wklej go w pole „Prywatny RPC (zaszyfrowany)” w edycji sieci, a w polu RPC zostaw publiczny adres.`);
+      }
+    }
     const updated = settings.update(section, req.body);
     if (section === 'analysis') market.reanalyze();
     return updated;
+  });
+  // prywatne RPC sieci EVM: zapis szyfrowany w sejfie, panel dostaje tylko hosta
+  app.get('/api/evm/private-rpc', async () => account.evmRpcList());
+  app.put('/api/evm/private-rpc/:chain', async (req) => {
+    const { chain } = parse(z.object({ chain: z.string().regex(/^[a-z0-9-]{2,40}$/) }), req.params);
+    const { url } = parse(z.object({ url: z.string().min(1).max(2048) }), req.body);
+    const list = account.setEvmRpcUrl(chain, url);
+    void wallet.refresh();
+    return list;
+  });
+  app.post('/api/evm/private-rpc/:chain/delete', async (req) => {
+    const { chain } = parse(z.object({ chain: z.string().regex(/^[a-z0-9-]{2,40}$/) }), req.params);
+    const list = account.deleteEvmRpcUrl(chain);
+    void wallet.refresh();
+    return list;
   });
   app.post('/api/settings/:section/reset', async (req) => {
     const { section } = req.params as { section: SettingsSection };
@@ -167,13 +203,64 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ok: true };
   });
 
-  // ---------- własne szablony calloutów (tylko zapis tekstu; publikuje użytkownik ręcznie) ----------
+  // ---------- sekcje calloutów: każda ma własne szablony i zdjęcia; bot i losowanie w panelu biorą z aktywnej ----------
+  const images = ctx.calloutImages;
+  const sectionName = z.object({ name: z.string().trim().min(1, 'Podaj nazwę sekcji').max(40, 'Nazwa sekcji może mieć najwyżej 40 znaków') });
+  const sectionsState = (): CalloutSections => ({
+    sections: repo.listCalloutSections().map((x) => ({ ...x, images: images.list(x.id).length })),
+    active: repo.activeCalloutSection(),
+  });
+  const sectionExists = (id: number) => repo.listCalloutSections().some((x) => x.id === id);
+  app.get('/api/callout-sections', async () => sectionsState());
+  // nowa sekcja jest pusta (bez szablonów i zdjęć) i od razu staje się aktywna
+  app.post('/api/callout-sections', async (req) => {
+    const all = repo.listCalloutSections();
+    if (all.length >= CALLOUT_SECTION_MAX_COUNT) throw new UserError(`Limit to ${CALLOUT_SECTION_MAX_COUNT} sekcji`);
+    const raw = (req.body ?? {}) as { name?: unknown };
+    const name = typeof raw.name === 'string' && raw.name.trim() ? parse(sectionName, raw).name : `Sekcja ${all.length + 1}`;
+    repo.setActiveCalloutSection(repo.createCalloutSection(name));
+    return sectionsState();
+  });
+  app.put('/api/callout-sections/active', async (req) => {
+    const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.body);
+    if (!sectionExists(id)) throw new UserError('Nie ma takiej sekcji', 404);
+    repo.setActiveCalloutSection(id);
+    return sectionsState();
+  });
+  app.put('/api/callout-sections/:id', async (req) => {
+    if (!repo.renameCalloutSection(parse(idParam, req.params).id, parse(sectionName, req.body).name)) throw new UserError('Nie ma takiej sekcji', 404);
+    return sectionsState();
+  });
+  // usuwa sekcję z jej szablonami i zdjęciami; ostatniej sekcji nie da się usunąć
+  app.delete('/api/callout-sections/:id', async (req) => {
+    const { id } = parse(idParam, req.params);
+    if (!sectionExists(id)) throw new UserError('Nie ma takiej sekcji', 404);
+    if (repo.listCalloutSections().length <= 1) throw new UserError('To jedyna sekcja — nie można jej usunąć');
+    repo.deleteCalloutSection(id);
+    images.removeSection(id);
+    return sectionsState();
+  });
+
+  // ---------- własne szablony calloutów (aktywnej sekcji; tylko zapis tekstu) ----------
   // szablon to sama treść; nazwa jest opcjonalna (panel jej nie pokazuje)
-  const calloutTemplate = z.object({ name: z.string().trim().max(60).default(''), body: z.string().trim().min(1, 'Szablon jest pusty').max(2000) });
+  const templateBody = z.string().trim().min(1, 'Szablon jest pusty').max(CALLOUT_TEMPLATE_MAX_LENGTH, `Szablon może mieć najwyżej ${CALLOUT_TEMPLATE_MAX_LENGTH} znaków`);
+  const calloutTemplate = z.object({ name: z.string().trim().max(60).default(''), body: templateBody });
+  const tooMany = `Za dużo szablonów (maks. ${CALLOUT_TEMPLATE_MAX_COUNT}) — usuń nieużywane`;
   app.get('/api/callout-templates', async () => repo.listCalloutTemplates());
   app.post('/api/callout-templates', async (req) => {
-    if (repo.listCalloutTemplates().length >= 200) throw new UserError('Za dużo szablonów (maks. 200) — usuń nieużywane');
+    if (repo.listCalloutTemplates().length >= CALLOUT_TEMPLATE_MAX_COUNT) throw new UserError(tooMany);
     return repo.createCalloutTemplate(parse(calloutTemplate, req.body));
+  });
+  // dodawanie masowe: powtórki (w paczce i względem zapisanych) są pomijane; paczka ponad limit nie zapisuje się wcale
+  app.post('/api/callout-templates/bulk', async (req) => {
+    const { bodies } = parse(z.object({ bodies: z.array(templateBody).min(1, 'Brak szablonów do dodania').max(CALLOUT_TEMPLATE_MAX_COUNT, tooMany) }), req.body);
+    const saved = repo.listCalloutTemplates();
+    const known = new Set(saved.map((t) => t.body));
+    const fresh = [...new Set(bodies)].filter((b) => !known.has(b));
+    const free = CALLOUT_TEMPLATE_MAX_COUNT - saved.length;
+    if (fresh.length > free) throw new UserError(`Limit to ${CALLOUT_TEMPLATE_MAX_COUNT} szablonów — zmieści się jeszcze ${Math.max(free, 0)}, a nowych jest ${fresh.length}. Nic nie dodano.`);
+    repo.createCalloutTemplates(fresh);
+    return { added: fresh.length, skipped: bodies.length - fresh.length };
   });
   app.put('/api/callout-templates/:id', async (req) => {
     const updated = repo.updateCalloutTemplate(parse(idParam, req.params).id, parse(calloutTemplate, req.body));
@@ -185,8 +272,94 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return { ok: true };
   });
 
+  // ---------- zdjęcia do calloutów pump.fun aktywnej sekcji (bot dołącza losowe z szansą CALLOUT_IMAGE_CHANCE) ----------
+  const imageName = z.object({ name: z.string().min(1).max(200) });
+  app.get('/api/callout-images', async () => images.list(repo.activeCalloutSection()));
+  // plik w JSON jako base64 (panel wysyła po jednym zdjęciu) — stąd większy limit niż globalne 2 MB
+  app.post('/api/callout-images', { bodyLimit: Math.ceil(CALLOUT_IMAGE_MAX_BYTES * 1.4) + 4096 }, async (req) => {
+    const body = parse(z.object({ filename: z.string().max(255).default('zdjecie'), data: z.string().min(1, 'Plik jest pusty') }), req.body);
+    return images.add(body.filename, Buffer.from(body.data.replace(/^data:[^,]*,/, ''), 'base64'), repo.activeCalloutSection());
+  });
+  app.get('/api/callout-images/:name/file', async (req, reply) => {
+    const { name } = parse(imageName, req.params);
+    // ?s=<sekcja> — adres pliku nie zmienia znaczenia po przełączeniu sekcji (przeglądarka trzyma go w cache)
+    const { s: section } = parse(z.object({ s: z.coerce.number().int().positive().optional() }), req.query);
+    const file = images.filePath(name, section ?? repo.activeCalloutSection());
+    if (!file) throw new UserError('Nie ma takiego zdjęcia', 404);
+    return reply.type(images.mime(name)).header('cache-control', 'private, max-age=86400').send(fs.createReadStream(file));
+  });
+  app.delete('/api/callout-images/:name', async (req) => {
+    images.remove(parse(imageName, req.params).name, repo.activeCalloutSection());
+    return { ok: true };
+  });
+
+  // blokada sprzedaży na czas publikacji calloutu (żeby silnik nie zamknął pozycji, o której bot właśnie pisze) —
+  // wspólne dla pump.fun/GMGN/FOMO, patrz services/calloutPositionGuard.ts
+  const calloutHold: CalloutHoldDeps = { repo, coordinator, queue, platformSell: ctx.calloutSeller };
+
+  // sprzedaż CAŁEGO salda tokena z portfela handlowego poza sesją (resztki po calloutach, np. Xanai na kontach FOMO,
+  // których FOMO nie liczy jako pozycji) — ta sama droga co sprzedaż tokenów spod calloutu; nie w trakcie sesji live
+  // gaz na portfel EVM: przelew małej kwoty waluty natywnej TYLKO między portfelami handlowymi (najwyżej 0,01) —
+  // np. żeby portfel z 0 BNB mógł sprzedać resztki tokena; nie w trakcie sesji live
+  app.post('/api/account/send-gas', async (req) => {
+    const b = parse(z.object({ fromWalletId: z.number().int().positive(), toWalletId: z.number().int().positive(), chain: z.string().min(2).max(32), amount: z.number().positive().max(0.01) }), req.body);
+    if (coordinator.activeSession()?.mode === 'live') throw new UserError('Najpierw zakończ sesję live — bot używa teraz portfeli.', 409);
+    const from = repo.getTradingWallet(b.fromWalletId);
+    const to = repo.getTradingWallet(b.toWalletId);
+    if (!from || !to || from.kind !== 'evm' || to.kind !== 'evm') throw new UserError('Oba portfele muszą być portfelami handlowymi EVM.');
+    const tx = await ctx.evmLive.sendNative(from.id, b.chain, to.address, BigInt(Math.round(b.amount * 1e18)));
+    return { tx };
+  });
+
+  app.post('/api/account/sell-token/:walletId', async (req) => {
+    const walletId = Number((req.params as { walletId: string }).walletId);
+    const b = parse(z.object({ token: z.string().min(32).max(64), chain: z.string().min(2).max(32) }), req.body);
+    if (coordinator.activeSession()?.mode === 'live') throw new UserError('Najpierw zakończ sesję live — bot używa teraz portfeli.', 409);
+    const raw = await ctx.calloutSeller.balanceRaw(walletId, b.token, b.chain);
+    if (raw === null) throw new UserError('Nie da się odczytać salda (handel live wyłączony, zły portfel albo sieć).');
+    if (raw === 0n) return { walletId, sold: '0', tx: null };
+    const tx = await ctx.calloutSeller.sell(walletId, b.token, b.chain, raw);
+    return { walletId, sold: raw.toString(), tx };
+  });
+
+  // portfele z TERAZ otwartą pozycją w tokenie bieżącej sesji — panel Callout losuje „losowe konto” tylko z nich,
+  // bo bez pozycji nie da się ani kupić (pump.fun/FOMO), ani sensownie napisać callouta o tokenie
+  app.get('/api/callout/open-wallets', async () => {
+    const session = coordinator.activeSession();
+    if (!session) return { addresses: [], sessionAddresses: null };
+    const openWalletIds = new Set(repo.listOpenPositions(session.id).map((p) => p.walletId));
+    // portfele sesji (jej poziom: zwykłe, premium albo oba) — panel losuje konta do calloutów tylko z nich
+    const sessionIds = coordinator.sessionWalletIds();
+    const wallets = repo.listTradingWallets();
+    const addresses = wallets.filter((w) => openWalletIds.has(w.id)).map((w) => w.address.toLowerCase());
+    const sessionAddresses = wallets.filter((w) => sessionIds.has(w.id)).map((w) => w.address.toLowerCase());
+    return { addresses, sessionAddresses };
+  });
+
   // callout na pump.fun (okno Chrome): endpointy są razem z całą obsługą w services/pumpCalloutBrowser.ts
-  registerCalloutRoutes(app, ctx.pumpCallout);
+  // ręczne callouty: te same reguły platform co auto-callouty (które portfele publikują, kwota pozycji pod callout)
+  const calloutRule = (platform: 'pumpfun' | 'gmgn' | 'fomo') => (address: string) => {
+    const w = repo.findTradingWalletByAddress(isEvmAddress(address) ? 'evm' : 'solana', address);
+    return manualCalloutRule(ctx.calloutAuto.getConfig(), platform, w?.tier ?? 'standard');
+  };
+  registerCalloutRoutes(app, ctx.pumpCallout, calloutHold, calloutRule('pumpfun'));
+
+  // callout na GMGN (osobne okno Chrome, logowanie ręczne jak na pump.fun): services/gmgmCalloutBot.ts
+  registerGmgnCalloutRoutes(app, ctx.gmgnCallout, calloutHold, calloutRule('gmgn'));
+
+  // callout na fomo.family (to samo: konto na portfel, ręczne logowanie Apple/Google w oknie, potem tło)
+  registerFomoCalloutRoutes(app, ctx.fomoCallout, calloutHold, calloutRule('fomo'), (walletId, buyUsd) => ctx.fomoUsdc.fundBuy(walletId, buyUsd));
+  registerFomoUsdcRoutes(app, ctx.fomoUsdc);
+  registerBnbUsdcRoutes(app, ctx.bnbUsdc);
+  // zakładka Overview — pełne salda portfeli (odczyt w tle; POST uruchamia go od razu)
+  app.get('/api/overview', async () => ctx.overview.status());
+  app.post('/api/overview/refresh', async () => {
+    ctx.overview.refresh();
+    return ctx.overview.status();
+  });
+  // cash FOMO (USDC na adresie Solany konta) wg adresu portfela BNB — odczyt z łańcucha co ok. 2 min
+  app.get('/api/callout/fomo-cash', async () => ctx.fomoCash());
+  registerCalloutAutoRoutes(app, ctx.calloutAuto);
 
   // ---------- rynek ----------
   app.get('/api/market', async () => ({ token: market.token, snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed }));
@@ -209,7 +382,16 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const q = parse(z.object({ sessionId: z.coerce.number().int().optional() }), req.query);
     return repo.listOrders({ sessionId: q.sessionId ?? coordinator.activeSession()?.id, limit: 200 });
   });
+  // transakcje o niepewnym wyniku (wysłane, bez potwierdzenia) — do podglądu i ręcznego ponownego sprawdzenia
+  app.get('/api/orders/uncertain', async () => queue.uncertainOrders());
+  app.post('/api/orders/:id/recheck', async (req) => queue.recheck(parse(idParam, req.params).id));
 
+  // zakończona sesja: podsumowanie z chwili zakończenia (kapitał, saldo), a liczby z samych transakcji — przeliczone,
+  // żeby starsze sesje też miały pola dodane później (kwota zakupów, koszt obrotu)
+  const withTradeStats = (session: NonNullable<ReturnType<typeof repo.getSession>>) => {
+    const fresh = stats.compute(session);
+    return session.summary ? { ...session.summary, buyVolume: fresh.buyVolume, sellVolume: fresh.sellVolume, execution: fresh.execution } : fresh;
+  };
   app.get('/api/sessions', async () => repo.listSessions(200));
   app.get('/api/sessions/:id', async (req) => {
     const { id } = parse(idParam, req.params);
@@ -220,7 +402,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       session,
       token: repo.getSessionToken(id),
       config: repo.getSessionConfig(id),
-      stats: active ? coordinator.currentStats() : (session.summary ?? stats.compute(session)),
+      stats: active ? coordinator.currentStats() : withTradeStats(session),
       positions: repo.listPositions(id),
       trades: repo.listTrades({ sessionId: id, limit: 2000 }),
       equity: repo.listEquity(id),
@@ -270,7 +452,17 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   };
   app.post('/api/account/secrets/:name/delete', async (req) => {
     const { name } = req.params as { name: string };
-    if (WALLET_SECRETS.includes(name)) assertNoLiveSession();
+    const { expectAddress } = parse(z.object({ expectAddress: z.string().max(64).optional() }), req.body ?? {});
+    if (WALLET_SECRETS.includes(name)) {
+      assertNoLiveSession();
+      // panel podaje adres bota, którego klucz chce usunąć — gdy aktywny bot się zmienił, nie kasujemy klucza nowego
+      if (expectAddress !== undefined) {
+        const info = account.get();
+        const current = name === 'evm_private_key' ? info.evmWalletAddress : info.walletAddress;
+        const same = name === 'evm_private_key' ? current?.toLowerCase() === expectAddress.toLowerCase() : current === expectAddress;
+        if (!same) throw new UserError('Aktywny bot zmienił się w międzyczasie — odśwież listę i zaznacz boty ponownie. Nic nie usunięto.', 409);
+      }
+    }
     const updated = await account.deleteSecret(name);
     void wallet.refresh();
     return updated;
@@ -309,6 +501,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/account/bot-logins/:address/delete', async (req) => {
     return account.deleteBotLogin(parse(addressParam, req.params).address);
   });
+  // nazwa i platforma portfela (null = usunięcie)
+  const metaName = z.string().trim().max(60);
+  const metaSource = z.string().regex(/^[a-z]{2,20}$/);
+  app.put('/api/account/wallet-meta/:address', async (req) => {
+    const { address } = parse(addressParam, req.params);
+    const metaFomo = z.string().regex(FOMO_USER_RE, 'To nie wygląda na nazwę użytkownika fomo');
+    return account.setWalletMeta(address, parse(z.object({ name: metaName.nullable().optional(), source: metaSource.nullable().optional(), fomoUser: metaFomo.nullable().optional() }), req.body));
+  });
+  app.post('/api/account/wallet-meta/import', async (req) => {
+    const map = <T extends z.ZodTypeAny>(v: T) => z.record(z.string().min(20).max(64), v).refine((r) => Object.keys(r).length <= 500, 'Za dużo wpisów');
+    return account.importWalletMeta(parse(z.object({ names: map(metaName), sources: map(metaSource) }), req.body));
+  });
   app.post('/api/account/wallet-archive/:id/reveal', async (req) => {
     return { value: await account.revealArchived(parse(idParam, req.params).id) };
   });
@@ -316,6 +520,14 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return account.deleteArchived(parse(idParam, req.params).id);
   });
   // dodatkowe portfele handlowe — zmiany zbioru portfeli tylko poza sesją live (kapitał sesji = suma ich sald)
+  // hurtowe konta pump.fun (pary BNB + Solana, wyłączone) — osobna podzakładka „Wygenerowane” w karcie Pump.fun
+  app.post('/api/account/trading-wallets/generate-pumpfun', async (req) => {
+    const b = parse(z.object({ count: z.number().int().min(1).max(200), prefix: z.string().max(30).optional() }), req.body);
+    assertNoLiveSession();
+    const result = account.generatePumpfunAccounts(b.count, b.prefix);
+    await wallet.refresh();
+    return result;
+  });
   app.post('/api/account/trading-wallets', async (req) => {
     const input = parse(
       z.object({
@@ -323,6 +535,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
         source: z.enum(['generate', 'import']),
         privateKey: z.string().max(4096).optional(),
         label: z.string().max(40).optional(),
+        tier: z.enum(WALLET_TIERS).optional(),
       }),
       req.body,
     );
@@ -332,7 +545,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     return result;
   });
   app.post('/api/account/trading-wallets/:id', async (req) => {
-    const patch = parse(z.object({ label: z.string().max(40).optional(), enabled: z.boolean().optional() }), req.body);
+    // poziom (zwykły/premium) wolno zmieniać także w trakcie sesji — dotyczy tylko kolejnych zakupów
+    const patch = parse(z.object({ label: z.string().max(40).optional(), enabled: z.boolean().optional(), tier: z.enum(WALLET_TIERS).optional() }), req.body);
     if (patch.enabled !== undefined) assertNoLiveSession();
     const updated = account.updateTradingWallet(parse(idParam, req.params).id, patch);
     void wallet.refresh();

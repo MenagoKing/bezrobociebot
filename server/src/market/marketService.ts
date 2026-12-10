@@ -11,6 +11,7 @@ import { parseTokenInput, type MarketProvider } from './provider.ts';
 import { SOLANA } from '../../../shared/types.ts';
 import type { ChainRegistry } from '../chains/chainRegistry.ts';
 import { SimulatedMarketProvider } from './simulatedProvider.ts';
+import type { SolanaRpc } from '../solana/rpc.ts';
 
 /**
  * Feed rynkowy wybranego tokena: cykliczne pobieranie ceny, odświeżanie świec,
@@ -52,12 +53,12 @@ export class MarketService {
   private settings: SettingsService;
   private errors: ErrorMonitor;
 
-  constructor(bus: EventBus, settings: SettingsService, errors: ErrorMonitor, chains: ChainRegistry) {
+  constructor(bus: EventBus, settings: SettingsService, errors: ErrorMonitor, chains: ChainRegistry, rpc?: SolanaRpc) {
     this.bus = bus;
     this.settings = settings;
     this.errors = errors;
     this.chains = chains;
-    this.live = new LiveMarketProvider(chains);
+    this.live = new LiveMarketProvider(chains, rpc);
     this.simulated = new SimulatedMarketProvider(
       (chain) => chains.simulatedNativeUsd(chain),
       (chain) => chains.nativeSymbol(chain),
