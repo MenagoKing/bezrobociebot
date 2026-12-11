@@ -67,6 +67,8 @@ export interface EvmChainConfig {
 
 export interface EvmConfig {
   lifiBaseUrl: string;
+  /** BNB Chain: kupno i sprzedaż wprost przez pule PancakeSwap V2/V3; LI.FI tylko gdy lepszy albo brak puli */
+  directDex: boolean;
   chains: EvmChainConfig[];
 }
 
@@ -262,6 +264,10 @@ export interface RiskConfig {
   maxDeployedPctOfEquity: number;
   maxSessionLossUsd: number; // 0 = wyłączone
   maxSessionLossPct: number; // 0 = wyłączone
+  /** bezpiecznik: wstrzymaj sesję, gdy cena tokena spadnie o tyle % od szczytu z okna; 0 = wyłączone */
+  tokenDropPausePct: number;
+  /** z ilu ostatnich minut brany jest szczyt ceny do bezpiecznika */
+  tokenDropWindowMin: number;
   maxCostsUsd: number; // prowizje + opłaty sieci + rent; 0 = wyłączone
   maxTradesPerSession: number;
   maxTradesPerHour: number;
@@ -605,6 +611,10 @@ export interface SessionStats {
   /** wydane na zakupy / uzyskane ze sprzedaży (składniki wolumenu); brak w podsumowaniach starszych sesji */
   buyVolume?: Money;
   sellVolume?: Money;
+  /** część wolumenu z calloutów poza księgą sesji (zakup strony platformy, sprzedaż po calloucie) */
+  calloutVolume?: Money;
+  /** rozliczenie z księgi (bez sald portfeli, przelewów i zasileń) — źródło wyniku sesji */
+  ledger?: SessionLedger;
   avgTrade: Money;
   openPositions: number;
   durationSec: number;
@@ -857,4 +867,74 @@ export interface EvmPrivateRpcInfo {
   chain: string;
   host: string;
   updatedAt: number;
+}
+
+/** Rozliczenie sesji z księgi: tylko transakcje bota i callouty — bez przelewów, zasileń kont i mostów. USD z chwili transakcji. */
+export interface SessionLedger {
+  chain: string;
+  nativeSymbol: string;
+  /** wolumen łącznie = bot (zakupy + sprzedaże) + callouty poza księgą sesji */
+  volumeUsd: number;
+  botVolumeUsd: number;
+  calloutVolumeUsd: number;
+  buysUsd: number;
+  sellsUsd: number;
+  trades: number;
+  buys: number;
+  sells: number;
+  positionsOpened: number;
+  positionsClosed: number;
+  positionsOpen: number;
+  wins: number;
+  calloutsPosted: number;
+  calloutsByPlatform: Record<string, number>;
+  /** bieżąca wartość otwartych pozycji */
+  openValueUsd: number;
+  /** handel przed kosztami: sprzedaże + wartość otwartych − zakupy */
+  tradingUsd: number;
+  gasUsd: number;
+  rentUsd: number;
+  /** prowizje platformy (informacyjnie — są już w kwotach transakcji) */
+  platformFeesUsd: number;
+  calloutBuyUsd: number;
+  calloutSellUsd: number;
+  /** w tym: tokeny spoza pozycji sprzedane razem z nią (kupione przez platformę pod callout, resztki) */
+  extraTokensUsd: number;
+  /** zwrot ze sprzedaży po calloutach − zakupy pod callouty przez platformę */
+  calloutNetUsd: number;
+  /** koszty: gas + rent + strata na calloutach */
+  costsUsd: number;
+  /** wynik sesji = handel − gas − rent + saldo calloutów */
+  resultUsd: number;
+  resultNative: number;
+  durationSec: number;
+}
+
+export type AdvancedRange = '1h' | '3h' | '12h' | '24h' | '7d' | '30d' | 'all';
+
+export interface LedgerTotals {
+  volumeUsd: number;
+  botVolumeUsd: number;
+  calloutVolumeUsd: number;
+  trades: number;
+  positionsOpened: number;
+  calloutsPosted: number;
+  /** handel przed gasem (pozycje zamknięte w okresie) */
+  tradingUsd: number;
+  gasUsd: number;
+  calloutNetUsd: number;
+  /** wynik = handel − gas + saldo calloutów */
+  resultUsd: number;
+}
+
+export interface AdvancedStats {
+  range: AdvancedRange;
+  from: number;
+  to: number;
+  bucketMs: number;
+  totals: LedgerTotals;
+  byChain: (LedgerTotals & { chain: string })[];
+  byPlatform: { platform: string; posted: number; failed: number; volumeUsd: number; netUsd: number }[];
+  series: { ts: number; totals: LedgerTotals }[];
+  sessions: { id: number; tokenSymbol: string; chain: string; startedAt: number; endedAt: number | null; status: string; ledger: SessionLedger }[];
 }

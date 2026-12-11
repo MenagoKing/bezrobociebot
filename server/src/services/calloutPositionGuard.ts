@@ -144,6 +144,9 @@ export async function platformBalance(seller: PlatformSeller | undefined, wallet
  * `bought` — strona zgłosiła zakup: gdy przyrostu jeszcze nie widać, czekamy na niego do `waitMs` i — jeśli dalej go
  * nie ma — mówimy o tym (wcześniej nic się nie działo i tokeny zostawały bez słowa).
  */
+/** Odstępy między ponownymi próbami sprzedaży tokenów spod calloutu (po odrzuconej transakcji). */
+export const SELL_RETRY_DELAYS_MS = [4_000, 10_000, 20_000];
+
 export async function sellPlatformBuy(
   seller: PlatformSeller,
   walletId: number,
@@ -163,20 +166,34 @@ export async function sellPlatformBuy(
   if (after <= before) {
     return bought ? ` Strona kupiła pozycję, ale nie widzę jej na portfelu (sprawdzałem ${Math.round((waits.waitMs ?? PLATFORM_BUY_WAIT_MS) / 1000)} s) — sprawdź saldo i sprzedaj ręcznie.` : '';
   }
-  try {
-    const v0 = seller.nativeUsd ? await seller.nativeUsd(walletId, chain).catch(() => null) : null;
-    const tx = await seller.sell(walletId, token, chain, after - before);
-    // ile wróciło: saldo natywne po sprzedaży minus przed (transakcja już potwierdzona — sell czeka na potwierdzenie)
-    let got = '';
-    if (v0 !== null && seller.nativeUsd) {
-      const v1 = await seller.nativeUsd(walletId, chain).catch(() => null);
-      if (v1 !== null) got = ` — wróciło ok. $${(v1 - v0).toFixed(2)}`;
+  // 11.12: odrzucona sprzedaż (revert, wygasła trasa) zostawiała pozycję na spadającym tokenie — ponawiamy kilka razy,
+  // za każdym razem sprzedając aktualny przyrost salda ponad stan sprzed calloutu
+  const v0 = seller.nativeUsd ? await seller.nativeUsd(walletId, chain).catch(() => null) : null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < SELL_RETRY_DELAYS_MS.length + 1; attempt++) {
+    if (attempt > 0) {
+      await sleep(SELL_RETRY_DELAYS_MS[attempt - 1]!);
+      const now = await platformBalance(seller, walletId, token, chain);
+      if (now === null) continue;
+      if (now <= before) return ' Tokeny spod calloutu zniknęły z portfela przed ponowną sprzedażą (sprzedane gdzie indziej?).';
+      after = now;
     }
-    return ` Sprzedałem tokeny kupione pod callout (${tx.slice(0, 10)}…)${got}.`;
-  } catch (err) {
-    return ` Nie udało się sprzedać tokenów kupionych pod callout: ${errText(err)} — sprzedaj je ręcznie.`;
+    try {
+      const tx = await seller.sell(walletId, token, chain, after - before);
+      let got = '';
+      if (v0 !== null && seller.nativeUsd) {
+        const v1 = await seller.nativeUsd(walletId, chain).catch(() => null);
+        if (v1 !== null) got = ` — wróciło ok. $${(v1 - v0).toFixed(2)}`;
+      }
+      const retry = attempt > 0 ? ` (za ${attempt + 1}. próbą)` : '';
+      return ` Sprzedałem tokeny kupione pod callout (${tx.slice(0, 10)}…)${retry}${got}.`;
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  return ` Nie udało się sprzedać tokenów kupionych pod callout: ${errText(lastErr)} — sprzedaj je ręcznie. Próbowałem ${SELL_RETRY_DELAYS_MS.length + 1} razy.`;
 }
+
 
 /** Zlecenia sprzedaży pozycji bota otwartych pod callout (te, które jeszcze są otwarte); zwraca dopisek do komunikatu. */
 function sellBotPositions(deps: CalloutHoldDeps, positionIds: number[]): string {

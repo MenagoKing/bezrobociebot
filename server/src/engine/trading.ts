@@ -890,6 +890,34 @@ export class RiskManager {
   private chains: ChainRegistry;
   /** Karuzela do wyboru portfela przy remisie w zajętości — bez niej zawsze wygrywałby portfel o najniższym id. */
   private wheel = 0;
+  /**
+   * Bezpiecznik (11.12): po ręcznym wznowieniu limity strat liczą się od chwili wznowienia (null = punkt odniesienia
+   * ustalimy przy najbliższym sprawdzeniu), inaczej sesja wstrzymałaby się od razu z tego samego powodu.
+   */
+  private resumeBase = new Map<number, { usd: number; pct: number } | null>();
+  /** próbki ceny tokena sesji do bezpiecznika spadku (okno `tokenDropWindowMin`) */
+  private priceSamples = new Map<number, { t: number; p: number }[]>();
+
+  /** Sesja wznowiona ręcznie: strata i szczyt ceny liczą się od teraz. */
+  markResumed(sessionId: number): void {
+    this.resumeBase.set(sessionId, null);
+    this.priceSamples.delete(sessionId);
+  }
+
+  /** Spadek ceny tokena od szczytu z okna; zwraca opis naruszenia albo null. */
+  checkPriceDrop(sessionId: number, price: number, now = Date.now()): string | null {
+    const r = this.settings.get().risk;
+    if (!(r.tokenDropPausePct > 0) || !(price > 0)) return null;
+    const windowMs = r.tokenDropWindowMin * 60_000;
+    const xs = (this.priceSamples.get(sessionId) ?? []).filter((x) => now - x.t <= windowMs);
+    if (!xs.length || now - xs[xs.length - 1]!.t >= 5_000) xs.push({ t: now, p: price });
+    this.priceSamples.set(sessionId, xs);
+    const peak = Math.max(...xs.map((x) => x.p));
+    const drop = ((peak - price) / peak) * 100;
+    return drop >= r.tokenDropPausePct
+      ? `cena tokena spadła o ${drop.toFixed(1)}% od szczytu z ostatnich ${r.tokenDropWindowMin} min (limit ${r.tokenDropPausePct}%)`
+      : null;
+  }
 
   constructor(settings: SettingsService, repo: Repository, chains: ChainRegistry) {
     this.settings = settings;
@@ -898,13 +926,21 @@ export class RiskManager {
   }
 
   /** Ciągłe limity sesji. Zwraca powód naruszenia albo null. */
-  checkLimits(stats: SessionStats): string | null {
+  checkLimits(stats: SessionStats, sessionId?: number): string | null {
     const r = this.settings.get().risk;
-    if (r.maxSessionLossUsd > 0 && stats.totalPnl.usd <= -r.maxSessionLossUsd) {
-      return `strata sesji ${stats.totalPnl.usd.toFixed(2)} USD przekroczyła limit ${r.maxSessionLossUsd} USD`;
+    let base = sessionId === undefined ? undefined : this.resumeBase.get(sessionId);
+    if (base === null) {
+      base = { usd: stats.totalPnl.usd, pct: stats.pnlPct };
+      this.resumeBase.set(sessionId!, base);
     }
-    if (r.maxSessionLossPct > 0 && stats.pnlPct <= -r.maxSessionLossPct) {
-      return `strata sesji ${stats.pnlPct.toFixed(1)}% przekroczyła limit ${r.maxSessionLossPct}%`;
+    const lossUsd = stats.totalPnl.usd - (base?.usd ?? 0);
+    const lossPct = stats.pnlPct - (base?.pct ?? 0);
+    const since = base ? ' od wznowienia' : '';
+    if (r.maxSessionLossUsd > 0 && lossUsd <= -r.maxSessionLossUsd) {
+      return `strata sesji${since} ${lossUsd.toFixed(2)} USD przekroczyła limit ${r.maxSessionLossUsd} USD`;
+    }
+    if (r.maxSessionLossPct > 0 && lossPct <= -r.maxSessionLossPct) {
+      return `strata sesji${since} ${lossPct.toFixed(1)}% przekroczyła limit ${r.maxSessionLossPct}%`;
     }
     if (r.maxCostsUsd > 0 && stats.totalCosts.usd >= r.maxCostsUsd) {
       return `koszty ${stats.totalCosts.usd.toFixed(2)} USD osiągnęły limit ${r.maxCostsUsd} USD`;
@@ -1309,7 +1345,7 @@ export class OrderQueue {
       },
     };
     try {
-      const ctx = { session, token, walletId: order.walletId, firstBuyOnWallet: !repo.walletHasPosition(session.id, order.walletId) };
+      const ctx: ExecContext = { session, token, walletId: order.walletId, firstBuyOnWallet: !repo.walletHasPosition(session.id, order.walletId) };
       let fill: Fill;
       if (order.side === 'buy') {
         if (!order.valueSol || order.valueSol <= 0) throw new Error('Brak kwoty zlecenia kupna');
@@ -1776,6 +1812,8 @@ export class BotEngine {
   resume(): void {
     this.paused = false;
     this.errorUntil = 0;
+    // bezpiecznik: po wznowieniu strata i szczyt ceny liczą się od nowa (inaczej sesja od razu stanęłaby ponownie)
+    if (this.sessionId !== null) this.d.risk.markResumed(this.sessionId);
     this.settle('wznowienie');
   }
 
@@ -2027,7 +2065,7 @@ export class BotEngine {
     const st = stats.compute(session, { balanceSol, priceSol: price, solUsd: snapshot.solUsd });
     // nieznane saldo (live, błąd RPC): wynik sesji byłby fałszywy, więc limitów strat nie da się sprawdzić — zakupy
     // blokuje wtedy RiskManager.checkBuy, a wyjścia z pozycji (TP/SL, twardy SL) działają normalnie poniżej
-    const breach = st.balanceKnown === false ? null : risk.checkLimits(st);
+    const breach = risk.checkPriceDrop(sid, price, now) ?? (st.balanceKnown === false ? null : risk.checkLimits(st, sid));
     if (breach) {
       this.setSignal(`limit ryzyka: ${breach}`);
       bus.emit('risk.breach', { reason: breach, action: cfg.risk.onLimitBreach });

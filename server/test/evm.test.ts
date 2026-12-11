@@ -90,7 +90,8 @@ after(async () => {
 
 test('sesja paper na sieci EVM (symulator): waluta ETH, bez rentu, opłata gazu z konfiguracji sieci', async () => {
   await ctx.coordinator.init();
-  ctx.settings.update('trading', { entryScenarios: [], evaluationIntervalSeconds: 60 });
+  // test sprawdza opłaty, nie wielkość transakcji — mały zakres zamiast domyślnych $5–10
+  ctx.settings.update('trading', { entryScenarios: [], evaluationIntervalSeconds: 60, minTradeUsd: 0.2, maxTradeUsd: 1.5 });
   const session = await ctx.coordinator.startSession({ tokenAddress: TOKEN, mode: 'paper', dataSource: 'simulated', startingCapitalUsd: 5 });
   assert.equal(session.chain, 'robinhood');
   assert.equal(session.nativeSymbol, 'ETH');

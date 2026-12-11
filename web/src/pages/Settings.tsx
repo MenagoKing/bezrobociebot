@@ -3,9 +3,11 @@ import { useStore } from '../store.ts';
 import { InfoTip } from '../components/ui.tsx';
 import { MarketDynamics } from './MarketDynamics.tsx';
 import { Statistics } from './Statistics.tsx';
+import { AdvancedStats } from './AdvancedStats.tsx';
 import { SystemConnections, SystemMonitoring } from './System.tsx';
 import type { WalletTier } from '../../../shared/types.ts';
 import { CalloutHoldSettings } from '../components/CalloutHoldSettings.tsx';
+import { FomoMasterSettings } from '../components/FomoMasterSettings.tsx';
 import { PremiumRiskSettings, PremiumStrategySettings, RiskSettings, StrategySettings } from './TradingConfig.tsx';
 
 /** Ikony liniowe (24×24, kolor z currentColor) — spójne z resztą panelu, bez emotek. */
@@ -45,6 +47,14 @@ const ICONS = {
       <rect x="15.5" y="9" width="3" height="9" rx="0.6" />
     </SvgIcon>
   ),
+  advanced: (
+    <SvgIcon>
+      <path d="M4 20V4" />
+      <path d="M4 20h16" />
+      <path d="M7 15l3.5-4 3 2.5L19 7" />
+      <circle cx="19" cy="7" r="1.2" fill="currentColor" />
+    </SvgIcon>
+  ),
   monitoring: (
     <SvgIcon>
       <path d="M3 12h4l2.5-6 5 12 2.5-6H21" />
@@ -60,7 +70,7 @@ const ICONS = {
   ),
 };
 
-export type SettingsSectionId = 'strategy' | 'risk' | 'callouts' | 'market' | 'stats' | 'monitoring' | 'connections';
+export type SettingsSectionId = 'strategy' | 'risk' | 'callouts' | 'market' | 'stats' | 'advanced' | 'monitoring' | 'connections';
 
 interface Section {
   id: SettingsSectionId;
@@ -103,8 +113,13 @@ const SECTIONS: Section[] = [
       </SvgIcon>
     ),
     title: 'Callouty',
-    desc: 'Pozycje pod callouty FOMO',
-    render: () => <CalloutHoldSettings />,
+    desc: 'Pozycje FOMO, portfel główny',
+    render: () => (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <CalloutHoldSettings />
+        <FomoMasterSettings />
+      </div>
+    ),
   },
   {
     id: 'market',
@@ -119,8 +134,16 @@ const SECTIONS: Section[] = [
     group: 'Wyniki',
     icon: ICONS.stats,
     title: 'Statystyki',
-    desc: 'Wyniki i historia sesji',
+    desc: 'Wynik i rozliczenie sesji',
     render: () => <Statistics />,
+  },
+  {
+    id: 'advanced',
+    group: 'Wyniki',
+    icon: ICONS.advanced,
+    title: 'Zaawansowane',
+    desc: 'Wolumen, koszty, callouty, sieci',
+    render: () => <AdvancedStats />,
   },
   {
     id: 'monitoring',

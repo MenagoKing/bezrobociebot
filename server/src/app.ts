@@ -15,6 +15,8 @@ import { Vault } from './security/vault.ts';
 import { AccountService } from './services/accountService.ts';
 import { BackupService } from './services/backupService.ts';
 import { HealthMonitor } from './services/healthMonitor.ts';
+import { HoldersService } from './services/holders.ts';
+import { sweepSessionToken } from './services/sessionSweep.ts';
 import { ON_DEMAND, PUMP_MIN_POSITION_USD, PumpCalloutManager, tokenHoldingsUsd } from './services/pumpCalloutBrowser.ts';
 import { GmgnCalloutManager } from './services/gmgmCalloutBot.ts';
 import { FomoCalloutManager } from './services/fomoCalloutBot.ts';
@@ -24,13 +26,16 @@ import { SolanaRpc } from './solana/rpc.ts';
 import { ChainRegistry } from './chains/chainRegistry.ts';
 import { EvmClients } from './evm/evmClients.ts';
 import { EvmExecutor } from './execution/evmExecutor.ts';
-import { FomoUsdcSwapper, USDC_MINT } from './services/fomoUsdc.ts';
+import { FomoUsdcSwapper, USDC_MINT, FUND_BUFFER_PCT } from './services/fomoUsdc.ts';
+import { FomoMasterWallet, MASTER_SECRET } from './services/fomoMaster.ts';
 import { BNB_CHAIN, BSC_USDC, BnbUsdcSwapper } from './services/bnbUsdc.ts';
 import { OVERVIEW_META_KEY, OverviewService } from './services/overview.ts';
 import { CalloutImageStore } from './services/calloutImages.ts';
 import type { PlatformSeller } from './services/calloutPositionGuard.ts';
 import { WSOL_MINT } from './market/provider.ts';
 import { CALLOUT_IMAGE_CHANCE } from '../../shared/calloutImages.ts';
+import type { TokenInfo } from '../../shared/types.ts';
+import { FomoPositionBook } from './services/fomoPositions.ts';
 import { CalloutAutoPublisher, fomoChainFor, gmgnChainFor, pickRangeUsd } from './services/calloutAuto.ts';
 
 /** Kontener zależności — jedno miejsce, w którym moduły są tworzone i łączone. */
@@ -65,6 +70,11 @@ export function createApp(opts: { dbFile?: string } = {}) {
   const paper = new PaperExecutor(market, settings, chains);
   const live = new JupiterExecutor(rpc, settings, (walletId) => account.getKeypair(walletId), () => account.jupiterApiKey());
   const evmLive = new EvmExecutor({ registry: chains, clients: evmClients, settings, getAccount: (walletId) => account.getEvmAccount(walletId), lifiApiKey: () => account.lifiApiKey() });
+  const getExecutor = (session: { mode: string; chain: string }) => {
+    if (session.mode === 'paper') return paper;
+    if (!env.liveTradingEnabled) throw new Error('Tryb live wyłączony na serwerze');
+    return chains.isSolana(session.chain) ? live : evmLive;
+  };
   const queue = new OrderQueue({
     repo,
     bus,
@@ -72,11 +82,7 @@ export function createApp(opts: { dbFile?: string } = {}) {
     settings,
     ledger,
     market,
-    getExecutor: (session) => {
-      if (session.mode === 'paper') return paper;
-      if (!env.liveTradingEnabled) throw new Error('Tryb live wyłączony na serwerze');
-      return chains.isSolana(session.chain) ? live : evmLive;
-    },
+    getExecutor,
   });
   const risk = new RiskManager(settings, repo, chains);
   const wallet = new WalletMonitor({ bus, rpc, account, market, settings, errors, chains, evmClients });
@@ -97,6 +103,29 @@ export function createApp(opts: { dbFile?: string } = {}) {
     chains,
   });
   coordinator = new Coordinator({ bus, repo, settings, market, queue, risk, engine, stats, errors, wallet, account, rpc, chains, evmClients });
+  // Holders: wygenerowane konta pump.fun kupują token sesji (zakładka Holders) — poza kolejką i księgą sesji
+  const holders = new HoldersService({
+    activeSession: () => coordinator?.activeSession() ?? null,
+    getSession: (id) => repo.getSession(id),
+    sessionToken: (id) => repo.getSessionToken(id),
+    getExecutor,
+    isSolana: (chain) => chains.isSolana(chain),
+    holderWallets: (kind) => {
+      const groups = repo.listWalletMeta().groups;
+      return repo
+        .listTradingWallets(kind)
+        .filter((w) => groups[w.address.toLowerCase()] === 'generated')
+        .sort((a, b) => (a.label || '').localeCompare(b.label || '', 'pl', { numeric: true }));
+    },
+    nativeBalance: (chain, walletId) => wallet.nativeBalance(chain, walletId),
+    gasReserve: (chain) => chains.gasReserve(chain),
+    nativeUsd: (chain) => market.getNativeUsd(chain),
+    walletBusy: (sessionId, walletId) => queue.hasActiveWallet(sessionId, walletId),
+    refreshBalances: () => wallet.refresh(),
+    recordError: (where, err) => errors.record(where, err),
+    loadState: () => repo.getMeta('holders.run'),
+    saveState: (json) => repo.setMeta('holders.run', json),
+  });
   const health = new HealthMonitor(bus, repo, market, dbFile);
   const backup = new BackupService(db, repo, settings, errors, env.dataDir);
   // pump.fun: callout wymaga min. $1 tokena w portfelu — saldo z RPC × cena z DexScreener
@@ -178,10 +207,22 @@ export function createApp(opts: { dbFile?: string } = {}) {
 
   // ręczny callout: po publikacji sprzedajemy tokeny, które przy publikacji kupiła strona platformy (pump.fun „kup za”,
   // FOMO za USDC) — poza księgą sesji, z portfela handlowego; tylko przy włączonym handlu live
+  // pump.fun na tokenie z BNB: konto publikuje portfelem Solany, a strona kupuje token na portfel BNB tego samego konta
+  // (ta sama nazwa, to samo źródło) — saldo i sprzedaż trzeba robić na nim; wcześniej bot szukał tokena na portfelu
+  // Solany, nie znajdował i tokeny spod calloutów zostawały (10.12: 0 sprzedaży pump.fun od 17:00, ~221 tys. XANAI)
+  const sellerWallet = (walletId: number, chain: string) => {
+    const w = repo.getTradingWallet(walletId);
+    if (!w || chains.isSolana(chain) || w.kind === 'evm') return w;
+    const sources = repo.listWalletMeta().sources;
+    const src = sources[w.address.toLowerCase()];
+    const name = (w.label || '').trim().toLowerCase();
+    if (!src || !name) return null;
+    return repo.listTradingWallets().find((x) => x.kind === 'evm' && sources[x.address.toLowerCase()] === src && (x.label || '').trim().toLowerCase() === name) ?? null;
+  };
   const calloutSeller: PlatformSeller = {
     balanceRaw: async (walletId, token, chain) => {
       if (!env.liveTradingEnabled) return null;
-      const w = repo.getTradingWallet(walletId);
+      const w = sellerWallet(walletId, chain);
       if (!w) return null;
       if (chains.isSolana(chain)) return w.kind === 'solana' ? (await rpc.getTokenBalance(w.address, token)).raw : null;
       if (w.kind !== 'evm' || !chains.evmConfig(chain)?.enabled) return null;
@@ -189,11 +230,13 @@ export function createApp(opts: { dbFile?: string } = {}) {
     },
     sell: async (walletId, token, chain, amountRaw) => {
       if (chains.isSolana(chain)) return (await live.swapExactIn(walletId, token, WSOL_MINT, amountRaw, settings.get().trading.slippageBps)).signature;
-      return evmLive.sellRaw(walletId, chain, token, amountRaw);
+      const w = sellerWallet(walletId, chain);
+      if (!w) throw new Error('Brak portfela EVM konta do sprzedaży');
+      return evmLive.sellRaw(w.id, chain, token, amountRaw);
     },
     // saldo natywne portfela w USD — przed i po sprzedaży: różnica = ile wróciło (już po opłacie za gaz)
     nativeUsd: async (walletId, chain) => {
-      const w = repo.getTradingWallet(walletId);
+      const w = sellerWallet(walletId, chain);
       if (!w) return null;
       if (chains.isSolana(chain)) {
         if (w.kind !== 'solana' || !(wallet.state.solUsd > 0)) return null;
@@ -240,13 +283,61 @@ export function createApp(opts: { dbFile?: string } = {}) {
   const fomoFunded = (walletId: number): boolean => {
     const x = wallet.state.extra.find((e) => e.id === walletId);
     const price = x?.nativeUsd || 0;
-    const bnbUsd = x && x.nativeBalance !== null && price > 0 ? Math.max(0, (x.nativeBalance - 0.003) * price) : 0;
     const cfg = calloutAuto.getConfig().platforms.fomo;
     const cash = fomoCashUsd.get(walletId) ?? 0;
     // sam „Cash” na dolną kwotę zakupu (strona zniża zakup z 3% zapasu) wystarcza — nic nie trzeba dosyłać z BNB
-    return cash * 0.97 >= cfg.buyMinUsd || cash + bnbUsd >= cfg.buyMinUsd * 1.15;
+    if (cash * 0.97 >= cfg.buyMinUsd) return true;
+    // inaczej: dokładnie tak jak most w fomoUsdc (fundBuy → bridgeFromBnb) — na portfelu zostaje 0,001 BNB, dosyłamy
+    // (dolna kwota × 1,06 − cash) × 1,08, najmniej $3. 10.12: stara reguła (0,003 BNB rezerwy + dolna kwota × 1,15)
+    // odrzucała konta z $12+ w panelu, które most obsłużyłby bez problemu
+    if (!x || x.nativeBalance === null || !(price > 0)) return false;
+    const spendableUsd = Math.max(0, x.nativeBalance - 0.001) * price;
+    const needUsd = Math.max(0, cfg.buyMinUsd * (1 + FUND_BUFFER_PCT / 100) - cash) * 1.08;
+    return spendableUsd >= Math.max(needUsd, 3);
   };
+  // hamulec spadku calloutów: dane tokena z wklejonego CA (rozpoznanie raz na adres; błąd = ponowna próba przy następnej cenie)
+  const calloutTokenInfo = new Map<string, Promise<TokenInfo>>();
+  const calloutPriceUsd = async (target: { chain: string; tokenAddress: string }): Promise<number | null> => {
+    const addr = target.tokenAddress.toLowerCase();
+    if (market.token?.address.toLowerCase() === addr && market.isFresh(60)) return market.snapshot?.priceUsd ?? null;
+    let info = calloutTokenInfo.get(addr);
+    if (!info) {
+      info = market.resolve(target.tokenAddress, 'live');
+      calloutTokenInfo.set(addr, info);
+      info.catch(() => calloutTokenInfo.delete(addr));
+    }
+    const snap = await market.providerFor('live').fetchSnapshot(await info);
+    return snap.priceUsd > 0 ? snap.priceUsd : null;
+  };
+  // pozycje FOMO trzymane dłużej (tryb „managed”): stop-loss, trailing, czas trzymania, kolejka kont — services/fomoPositions.ts
+  const fomoBook: FomoPositionBook = new FomoPositionBook({
+    getMeta: (k) => repo.getMeta(k),
+    setMeta: (k, v) => repo.setMeta(k, v),
+    cfg: () => calloutAuto.getConfig().platforms.fomo,
+    enabled: () => calloutAuto.managedFomo(),
+    currentToken: () => calloutAuto.target(),
+    runningSessionToken: () => {
+      const s = coordinator?.activeSession();
+      return s && s.status === 'running' ? { chain: s.chain, tokenAddress: s.tokenAddress } : null;
+    },
+    priceUsd: calloutPriceUsd,
+    seller: calloutSeller,
+  });
   const calloutAuto = new CalloutAutoPublisher({
+    fomoBook,
+    // cena celu: przy sesji na tym tokenie — świeża cena z feedu sesji; inaczej (CA) — DexScreener, co ok. 20 s
+    priceUsd: async (target) => {
+      const addr = target.tokenAddress.toLowerCase();
+      if (market.token?.address.toLowerCase() === addr && market.isFresh(60)) return market.snapshot?.priceUsd ?? null;
+      let info = calloutTokenInfo.get(addr);
+      if (!info) {
+        info = market.resolve(target.tokenAddress, 'live');
+        calloutTokenInfo.set(addr, info);
+        info.catch(() => calloutTokenInfo.delete(addr));
+      }
+      const snap = await market.providerFor('live').fetchSnapshot(await info);
+      return snap.priceUsd > 0 ? snap.priceUsd : null;
+    },
     getMeta: (k) => repo.getMeta(k),
     setMeta: (k, v) => repo.setMeta(k, v),
     activeSession: () => coordinator?.activeSession() ?? null,
@@ -273,7 +364,14 @@ export function createApp(opts: { dbFile?: string } = {}) {
           const price = x?.nativeUsd || wallet.state.solUsd;
           if (!x || x.nativeBalance === null || !(price > 0)) return false;
           const need = calloutAuto.getConfig().platforms.pumpfun.buyUsd * 1.1 + 0.01 * price;
-          return x.nativeBalance * price >= need;
+          if (x.nativeBalance * price < need) return false;
+          // …i z portfelem BNB tego konta, który ma na gaz: tam trafia token kupiony przez pump.fun i stamtąd bot go
+          // sprzedaje po calloucie. Bez portfela albo bez gazu sprzedaż się nie uda, a tokeny przeleżą spadek ceny
+          // (9–10.12 Xanai: ~118 tys. tokenów kupionych pod callouty, żaden nie sprzedany po calloucie)
+          const twin = sellerWallet(w.id, target.chain);
+          if (!twin) return false;
+          const gas = wallet.state.extra.find((e) => e.id === twin.id)?.nativeBalance ?? null;
+          return gas === null || gas >= chains.gasReserve(target.chain);
         })
         // GMGN: bot kupuje pozycję pod callout sam, z salda natywnego portfela (brak „cash” jak przy FOMO) — losujemy
         // tylko konta, które mają na to saldo (górna granica zakresu + 10% + 0,01 natywnej waluty na opłaty); bez tego
@@ -329,8 +427,8 @@ export function createApp(opts: { dbFile?: string } = {}) {
       if (logged.size === 0) return null;
       const funded = all.filter((w) => logged.has(w.address) && fomoFunded(w.id)).length;
       if (funded > 0) return `konta FOMO ze środkami (${funded}) są teraz zajęte innym calloutem`;
-      const min = (calloutAuto.getConfig().platforms.fomo.buyMinUsd * 1.15).toFixed(2);
-      return `zalogowanych kont FOMO: ${logged.size}, ale żadne nie ma środków na zakup (potrzeba ok. $${min} w Cash + BNB) — doładuj konta`;
+      const min = (calloutAuto.getConfig().platforms.fomo.buyMinUsd * (1 + FUND_BUFFER_PCT / 100) * 1.08 + 0.5).toFixed(2);
+      return `zalogowanych kont FOMO: ${logged.size}, ale żadne nie ma środków na zakup (przy pustym Cash potrzeba ok. $${min} w BNB) — doładuj konta`;
     },
     // po potwierdzonym calloucie bot sprzedaje pozycję, z której publikował (wszystkie otwarte pozycje portfela w sesji)
     sellPositions: (walletId) => {
@@ -345,6 +443,8 @@ export function createApp(opts: { dbFile?: string } = {}) {
         });
     },
     platformSell: calloutSeller,
+    recordVolume: (v) => repo.insertCalloutVolume({ ts: Date.now(), ...v }),
+    recordEvent: (v) => repo.insertCalloutEvent({ ts: Date.now(), ...v }),
     drivers: {
       pumpfun: {
         // pump.fun ma też tokeny z BNB — kupuje je samo (płaci z konta, wymiana międzyłańcuchowa), konto loguje się
@@ -404,6 +504,26 @@ export function createApp(opts: { dbFile?: string } = {}) {
     },
   });
 
+  // portfel główny cash FOMO: zbieranie USDC z kont FOMO i równy podział (Ustawienia → Callouty)
+  const fomoMaster = new FomoMasterWallet({
+    vault,
+    getSecret: (name) => (name === MASTER_SECRET ? repo.getSecret(name) : null),
+    setSecret: (name, ct) => repo.setSecret(name, ct),
+    rpc,
+    liveEnabled: env.liveTradingEnabled,
+    fomoWallets: () => {
+      const sources = repo.listWalletMeta().sources;
+      return repo
+        .listTradingWallets()
+        .filter((w) => w.enabled && w.kind === 'solana' && sources[w.address.toLowerCase()] === 'fomo')
+        .map((w) => ({ id: w.id, address: w.address, label: w.label || `Portfel #${w.id}` }));
+    },
+    keypairFor: (id) => account.getKeypair(id),
+    // tyle, ile fundBuy chce mieć w cash na jeden zakup pod Thesis (dolna kwota + zapas na opłaty FOMO)
+    requiredPerWalletUsd: () => calloutAuto.getConfig().platforms.fomo.buyMinUsd * (1 + FUND_BUFFER_PCT / 100),
+    blocked: () => (calloutAuto.inFlight('fomo') > 0 ? 'trwa publikacja na FOMO (zakup za cash)' : null),
+  });
+
   // zakładka Overview: pełne salda wszystkich portfeli (monety, cash, pozycje, pozostałości) z łańcucha
   const overview = new OverviewService({
     wallets: () => repo.listTradingWallets().map((w) => ({ id: w.id, kind: w.kind, label: w.label || '', address: w.address, enabled: !!w.enabled })),
@@ -419,7 +539,62 @@ export function createApp(opts: { dbFile?: string } = {}) {
     save: (json) => repo.setMeta(OVERVIEW_META_KEY, json),
   });
   overview.start();
-  return { evmLive, overview, env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup, pumpCallout, gmgnCallout, fomoCallout, fomoUsdc, bnbUsdc, fomoCash, calloutAuto, calloutImages, calloutSeller };
+  // koniec sesji live → token sesji sprzedany ze wszystkich portfeli jej sieci (także pozycje kupione przez strony
+  // platform przy calloutach, spoza księgi) — services/sessionSweep.ts
+  const swept = new Set<number>();
+  bus.on('session.updated', ({ session }) => {
+    if (!session || session.mode !== 'live' || swept.has(session.id)) return;
+    if (session.status !== 'stopped' && session.status !== 'emergency_stopped') return;
+    swept.add(session.id);
+    // koniec sesji = wyprzedaż WSZYSTKIEGO od razu (11.12, decyzja użytkownika): sesję kończy tylko przycisk
+    // „Zakończ sesję” albo limit ryzyka „zatrzymaj i sprzedaj”, więc pozycje FOMO z księgi też idą do sprzedaży
+    // natychmiast — co kilka sekund, ponawiane do skutku. Niechciane przerwy (restart, awaria, brak sieci) sesji nie
+    // kończą: po restarcie wraca jako wstrzymana/wznowiona i pozycje zostają.
+    const n = fomoBook.liquidateAll(session.status === 'emergency_stopped' ? 'awaryjne zatrzymanie sesji' : 'koniec sesji');
+    if (n) logger.info({ sessionId: session.id, positions: n, status: session.status }, 'koniec sesji: sprzedaż wszystkich pozycji FOMO');
+    void sweepSessionToken(
+      {
+        // pozycje FOMO trzymane dłużej (tryb „managed”) zamyka księga — z odstępami, nie wszystkie naraz po każdej sesji
+        wallets: () => repo.listTradingWallets().filter((w) => !fomoBook.get(w.id)).map((w) => ({ id: w.id, kind: w.kind, address: w.address, label: w.label || `Portfel #${w.id}` })),
+        seller: calloutSeller,
+        isSolana: (c) => chains.isSolana(c),
+      },
+      session,
+    ).catch((err) => errors.record('session.sweep', err));
+  });
+
+  // po zakończeniu sesji live: sprzedaż tokena sesji ze WSZYSTKICH portfeli handlowych tej sieci — tokeny kupione pod
+  // callouty przez strony platform (FOMO, pump.fun na BNB, GMGN) zostawały na portfelach (10.12: ok. $345 Xanai na 55
+  // portfelach po zamknięciu sesji). Po kolei, przerywane, gdy wystartuje nowa sesja.
+  const sweptSessions = new Set<number>();
+  const sweepCalloutTokens = async (sessionId: number, token: string, chain: string) => {
+    const kind = chains.isSolana(chain) ? 'solana' : 'evm';
+    const list = repo.listTradingWallets().filter((w) => w.kind === kind);
+    let sold = 0;
+    let failed = 0;
+    for (const w of list) {
+      if (coordinator?.activeSession()) break;
+      // pozycje FOMO trzymane dłużej (tryb „managed”) zamyka księga — z odstępami, nie wszystkie naraz po każdej sesji
+      if (fomoBook.get(w.id)) continue;
+      try {
+        const raw = await calloutSeller.balanceRaw(w.id, token, chain);
+        if (raw === null || raw === 0n) continue;
+        await calloutSeller.sell(w.id, token, chain, raw);
+        sold++;
+      } catch (err) {
+        failed++;
+        logger.warn({ sessionId, walletId: w.id, err: err instanceof Error ? err.message : String(err) }, 'po sesji: nie udało się sprzedać tokena spod calloutu');
+      }
+    }
+    logger.info({ sessionId, token, sold, failed, wallets: list.length }, 'po sesji: sprzedaż tokenów spod calloutów zakończona');
+  };
+  bus.on('session.updated', ({ session }) => {
+    if (!session || session.mode !== 'live' || session.endedAt === null || sweptSessions.has(session.id)) return;
+    sweptSessions.add(session.id);
+    void sweepCalloutTokens(session.id, session.tokenAddress, session.chain);
+  });
+
+  return { holders, evmLive, overview, env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup, pumpCallout, gmgnCallout, fomoCallout, fomoUsdc, bnbUsdc, fomoCash, fomoMaster, calloutAuto, fomoBook, calloutImages, calloutSeller };
 }
 
 export type AppContext = ReturnType<typeof createApp>;
@@ -430,6 +605,7 @@ export async function startServices(ctx: AppContext): Promise<void> {
   ctx.health.start();
   ctx.backup.start();
   ctx.calloutAuto.start();
+  ctx.fomoBook.start();
   setInterval(() => {
     try {
       ctx.repo.pruneErrors();
@@ -440,6 +616,7 @@ export async function startServices(ctx: AppContext): Promise<void> {
 }
 
 export async function stopServices(ctx: AppContext): Promise<void> {
+  ctx.holders.shutdown();
   ctx.coordinator.shutdown();
   ctx.wallet.stop();
   ctx.health.stop();

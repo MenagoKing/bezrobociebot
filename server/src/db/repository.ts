@@ -677,6 +677,37 @@ export class Repository {
     return this.db.all<Row>(sql, ...params, q.limit ?? 500).map(mapTrade);
   }
 
+  // ---------- wolumen calloutów (poza księgą sesji) ----------
+  insertCalloutVolume(v: { ts: number; sessionId: number | null; platform: string; account: string | null; chain: string; tokenAddress: string; side: 'buy' | 'sell'; usd: number }): void {
+    this.db.run(
+      'INSERT INTO callout_volume (ts, session_id, platform, account, chain, token_address, side, usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      v.ts, v.sessionId, v.platform, v.account, v.chain, v.tokenAddress, v.side, v.usd,
+    );
+  }
+
+  insertCalloutEvent(v: { ts: number; sessionId: number | null; platform: string; account: string | null; chain: string; tokenAddress: string; status: string }): void {
+    this.db.run(
+      'INSERT INTO callout_events (ts, session_id, platform, account, chain, token_address, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      v.ts, v.sessionId, v.platform, v.account, v.chain, v.tokenAddress, v.status,
+    );
+  }
+
+  /** wolumen calloutów sesji w USD (kupno / sprzedaż) */
+  calloutVolumeForSession(sessionId: number): { buyUsd: number; sellUsd: number } {
+    const r = this.db.get<Row>(
+      "SELECT COALESCE(SUM(CASE WHEN side = 'buy' THEN usd END), 0) AS b, COALESCE(SUM(CASE WHEN side = 'sell' THEN usd END), 0) AS s FROM callout_volume WHERE session_id = ?",
+      sessionId,
+    )!;
+    return { buyUsd: Number(r.b), sellUsd: Number(r.s) };
+  }
+
+  /** łączny wolumen (USD) od chwili `since`: transakcje bota (tylko live) + callouty poza księgą sesji */
+  volumeSince(since: number): { tradesUsd: number; calloutsUsd: number; tradeCount: number; calloutCount: number } {
+    const t = this.db.get<Row>("SELECT COALESCE(SUM(value_usd), 0) AS v, COUNT(*) AS c FROM trades WHERE ts >= ? AND mode = 'live'", since)!;
+    const c = this.db.get<Row>('SELECT COALESCE(SUM(usd), 0) AS v, COUNT(*) AS c FROM callout_volume WHERE ts >= ?', since)!;
+    return { tradesUsd: Number(t.v), calloutsUsd: Number(c.v), tradeCount: Number(t.c), calloutCount: Number(c.c) };
+  }
+
   countTrades(sessionId: number, since = 0): number {
     return Number(
       this.db.get<Row>('SELECT COUNT(*) AS c FROM trades WHERE session_id = ? AND ts >= ?', sessionId, since)!.c,

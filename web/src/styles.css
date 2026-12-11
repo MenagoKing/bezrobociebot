@@ -1087,3 +1087,42 @@ td.mono, th.mono, .kpi-value, .ths-value, .th-price-value { overflow-wrap: norma
 .settings-title .info-tip { width: 18px; height: 18px; font-size: 11px; margin-left: 10px; position: relative; top: -2px; }
 .info-tip-pop { position: fixed; z-index: 1000; transform: translate(-50%, -100%); width: max-content; max-width: 320px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel-2); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); color: var(--text); font-size: 12.5px; font-weight: 400; line-height: 1.5; text-transform: none; letter-spacing: 0; white-space: normal; text-align: left; pointer-events: auto; }
 .info-tip-pop.below { transform: translate(-50%, 0); }
+
+/* rozliczenie sesji z księgi (Statystyki) */
+.ledger-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0; border-top: 1px solid var(--border); }
+.ledger-col { padding: 12px 16px; }
+.ledger-col + .ledger-col { border-left: 1px solid var(--border); }
+.ledger-title { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.ledger-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--border); }
+.ledger-line:last-child { border-bottom: none; }
+.ledger-line.strong .ledger-label, .ledger-line.strong .ledger-value { font-weight: 700; }
+.ledger-line.total { border-top: 1px solid var(--border); border-bottom: none; margin-top: 4px; padding-top: 10px; }
+.ledger-line.total .ledger-value { font-size: 18px; }
+.ledger-label { font-size: 13px; }
+.ledger-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.ledger-value { white-space: nowrap; text-align: right; }
+@media (max-width: 700px) { .ledger-col + .ledger-col { border-left: none; border-top: 1px solid var(--border); } }
+
+/* zakładka Holders: suwak liczby holderów (zielony do liczby wygenerowanych portfeli, dalej czerwony) */
+.holders-count { font-size: 18px; color: var(--text); margin-left: 4px; }
+.holders-slider { display: flex; align-items: center; gap: 12px; }
+.holders-slider input { flex: 1; -webkit-appearance: none; appearance: none; height: 22px; padding: 0; border: 0; background: transparent; box-shadow: none; cursor: pointer; }
+.holders-slider input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent-2) var(--p), var(--line-2) var(--p)); }
+.holders-slider input.over::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--accent-2) var(--avail), var(--red) var(--avail), var(--red) var(--p), var(--line-2) var(--p)); }
+.holders-slider input::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--accent-text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.holders-slider input.over::-webkit-slider-thumb { background: var(--red); }
+.holders-slider input::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line-2); }
+.holders-slider input::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--accent-2); }
+.holders-slider input.over::-moz-range-progress { background: var(--red); }
+.holders-slider input::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--accent-text); }
+.holders-sum { width: 160px; }
+.holders .kpi-value { font-size: 20px; }
+.holders-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 28px; }
+.holders-run-ctl { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
+.holders-run-btn { min-width: 130px; padding: 12px 22px; font-size: 16px; }
+.holders-counter { display: flex; align-items: center; gap: 22px; }
+.holders-counter-big { font-size: 34px; font-weight: 700; line-height: 1.1; }
+.holders-counter-side { display: flex; flex-direction: column; gap: 3px; }
+.holders-progress { display: flex; height: 6px; margin-top: 14px; border-radius: 3px; overflow: hidden; background: var(--line-2); }
+.holders-progress .ok { background: var(--green); transition: width .4s; }
+.holders-progress .bad { background: var(--amber, #f3b23a); transition: width .4s; }

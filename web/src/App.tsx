@@ -6,13 +6,14 @@ import { fmtPct, fmtSol, fmtUsd } from './format.ts';
 import { Account } from './pages/Account.tsx';
 import { Callout } from './pages/Callout.tsx';
 import { Funds } from './pages/Funds.tsx';
+import { Holders } from './pages/Holders.tsx';
 import { Positions } from './pages/Positions.tsx';
 import { Session } from './pages/Session.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Strategy } from './pages/Strategy.tsx';
 import { connectStream, disconnectStream, loadState, useStore } from './store.ts';
 
-type Page = 'session' | 'overview' | 'strategy' | 'account' | 'positions' | 'callout' | 'settings';
+type Page = 'session' | 'holders' | 'overview' | 'strategy' | 'account' | 'positions' | 'callout' | 'settings';
 
 /** Ikony menu bocznego — jednolite SVG w kolorze tekstu. */
 const navIcon = (children: ReactNode) => (
@@ -23,6 +24,18 @@ const navIcon = (children: ReactNode) => (
 
 const NAV: [Page, ReactNode, string][] = [
   ['session', navIcon(<path d="M7 4.5v15l12-7.5z" fill="currentColor" />), 'Start'],
+  [
+    'holders',
+    navIcon(
+      <>
+        {/* grupa osób — posiadacze tokena */}
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6" />
+        <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.4c2.1.7 3.5 2.8 3.5 5.6" />
+      </>,
+    ),
+    'Holders',
+  ],
   [
     'overview',
     navIcon(
@@ -235,6 +248,7 @@ function Shell() {
   const version = useStore((s) => s.meta.version);
   const pages: Record<Page, ReactNode> = {
     session: <Session />,
+    holders: <Holders />,
     overview: <Funds />,
     strategy: <Strategy />,
     account: <Account />,

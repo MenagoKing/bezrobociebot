@@ -8,6 +8,8 @@ import { logger } from '../core/logger.ts';
 import { UserError } from '../core/util.ts';
 import type { CalloutOpenResult } from './pumpCalloutBrowser.ts';
 import { platformBalance, sellPlatformBuy, type PlatformFunding, type PlatformSeller } from './calloutPositionGuard.ts';
+import type { FomoPositionBook } from './fomoPositions.ts';
+import { DROP_GUARD_SAMPLE_MS, dropGuardSchema, dropGuardStatus, isPaused, loadDropGuardState, observePrice, type DropGuardState, type DropGuardStatus } from './calloutDropGuard.ts';
 
 // Auto-publikacja calloutów po stronie serwera. Wcześniej robiła to karta przeglądarki ze stroną Callout — bez
 // otwartego panelu (zamknięty tunel, inna podstrona, uśpiona karta) nic się nie publikowało. Teraz serwer sam, przy
@@ -64,6 +66,14 @@ export const FIRST_ROUND_MAX_MS = 30_000;
 const HISTORY_MAX = 300;
 /** dziennik auto-calloutów w meta — przeżywa restart serwera (10.12: każdy restart czyścił dziennik) */
 const HISTORY_KEY = 'callout.history';
+/** hamulec spadku: próbki ceny i stan wstrzymania — przeżywa restart (inaczej po restarcie w trakcie zjazdu callouty ruszałyby od nowa) */
+const DROP_GUARD_KEY = 'callout.dropGuard';
+/** platformy, które hamulec spadku wstrzymuje (11.12: FOMO ma dostać osobny mechanizm — publikuje dalej) */
+/** WYŁĄCZONE (11.12, decyzja użytkownika): hamulec spadku nie wstrzymuje już calloutów; kod zostaje nieaktywny. */
+const DROP_GUARD_ON = false;
+const DROP_GUARD_PLATFORMS: ReadonlySet<AutoPlatform> = new Set<AutoPlatform>(['pumpfun', 'gmgn']);
+/** zapis próbek ceny w meta najwyżej co tyle (zmiana stanu zapisuje się od razu) */
+const DROP_GUARD_SAVE_MS = 60_000;
 
 /** Token wklejony w zakładce Callout — cel auto-publikacji, gdy nie działa żadna sesja. */
 export const calloutTokenSchema = z.object({ address: z.string().min(1), chain: z.string().min(1), symbol: z.string().default(''), name: z.string().default('') });
@@ -105,8 +115,9 @@ export const autoConfigSchema = z.object({
         .object({
           enabled: z.boolean().default(true),
           tiers: tierRule.default('premium'),
-          buyMinUsd: z.number().min(FOMO_MIN_VISIBLE_USD).max(100).default(12),
-          buyMaxUsd: z.number().min(FOMO_MIN_VISIBLE_USD).max(100).default(15),
+          // FOMO pokazuje thesis od ok. $10 pozycji — kupujemy dokładnie minimum (było 12–15 USD)
+          buyMinUsd: z.number().min(FOMO_MIN_VISIBLE_USD).max(100).default(FOMO_MIN_VISIBLE_USD),
+          buyMaxUsd: z.number().min(FOMO_MIN_VISIBLE_USD).max(100).default(FOMO_MIN_VISIBLE_USD),
           /**
            * Sprzedaż pozycji spod calloutu NA STRONIE fomo (pieniądze wracają do „cash” USDC), zamiast na łańcuchu
            * (wracały jako BNB i przed kolejnym calloutem trzeba było robić most BNB→USDC). Gdy na stronie się nie uda —
@@ -118,12 +129,26 @@ export const autoConfigSchema = z.object({
            * i potem sprzedaż, 'hold' — zostaje na koncie. Feed GMGN pokazuje posty z FOMO tylko kont, które trzymają
            * token, a FOMO oznacza sprzedane jako „Closed” (10.12: po sprzedaży od razu callouty FOMO znikały z GMGN).
            */
-          holdMode: z.enum(['sell', 'timed', 'hold']).default('timed'),
+          holdMode: z.enum(['sell', 'timed', 'hold', 'managed']).default('timed'),
           holdSeconds: z.number().int().min(5).max(86_400).default(15),
+          /**
+           * Tryb „managed” (11.12, services/fomoPositions.ts): pozycja trzymana losowo holdMin–holdMax minut, kolejne Thesis
+           * dopisywane do niej, wyjście przez stop-loss / trailing / koniec czasu / zmianę tokena (sprzedaż na łańcuchu).
+           */
+          holdMinMinutes: z.number().min(1).max(24 * 60).default(20),
+          holdMaxMinutes: z.number().min(1).max(24 * 60).default(40),
+          stopLossPct: z.number().min(0).max(95).default(20),
+          trailingPct: z.number().min(0).max(95).default(20),
+          exitGapMinSec: z.number().min(0).max(3600).default(20),
+          exitGapMaxSec: z.number().min(0).max(3600).default(60),
+          /** pozycja poniżej progu widoczności (~$10): 'topup' — strona fomo dokupuje przy Thesis; 'reopen' — sprzedaż i nowe otwarcie */
+          belowMin: z.enum(['topup', 'reopen']).default('topup'),
         })
         .prefault({}),
     })
     .prefault({}),
+  /** wstrzymanie auto-calloutów przy dużym spadku ceny i samo wznowienie po odbiciu — services/calloutDropGuard.ts */
+  dropGuard: dropGuardSchema,
 });
 export type AutoConfig = z.infer<typeof autoConfigSchema>;
 
@@ -153,6 +178,8 @@ export interface AutoStatus {
   running: boolean;
   current: string | null;
   history: AutoHistoryItem[];
+  /** hamulec spadku ceny: czy callouty są wstrzymane i co musi się stać, żeby ruszyły */
+  dropGuard?: DropGuardStatus;
 }
 
 export interface AutoWallet {
@@ -237,7 +264,15 @@ export interface CalloutAutoDeps {
   sellPositions?: (walletId: number) => number[];
   /** tokeny, które przy publikacji kupiła strona platformy (bez sesji; FOMO za USDC) — saldo i sprzedaż przyrostu */
   platformSell?: PlatformSeller;
+  /** bieżąca cena tokena celu w USD (feed sesji albo DexScreener dla CA); null = nieznana — hamulec spadku nic wtedy nie zmienia */
+  priceUsd?: (target: AutoTarget) => Promise<number | null>;
+  /** zapis wolumenu calloutu poza księgą sesji (zakup strony platformy / bota poza sesją, sprzedaż po calloucie) */
+  recordVolume?: (v: { sessionId: number | null; platform: string; account: string | null; chain: string; tokenAddress: string; side: 'buy' | 'sell'; usd: number }) => void;
+  /** zapis próby publikacji calloutu (status 'ready' = opublikowany) */
+  recordEvent?: (v: { sessionId: number | null; platform: string; account: string | null; chain: string; tokenAddress: string; status: string }) => void;
   drivers: Record<AutoPlatform, AutoDriver>;
+  /** księga pozycji FOMO trzymanych dłużej (tryb „managed”) */
+  fomoBook?: FomoPositionBook;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
@@ -268,6 +303,11 @@ export class CalloutAutoPublisher {
   /** platforma → token (adres małymi literami) → konto → czas pierwszej/ostatniej publikacji na tym tokenie */
   private postedOnToken: Record<string, Record<string, Record<string, number>>> = {};
   private history: AutoHistoryItem[] = [];
+  /** hamulec spadku ceny (próbki, wstrzymanie) i stan próbkowania */
+  private drop: DropGuardState;
+  private dropSampleAt = 0;
+  private dropSaveAt = 0;
+  private dropFetching = false;
   private lastText: Partial<Record<AutoPlatform, string>> = {};
   /**
    * Kolejka tekstów: kiedy który tekst ostatnio poszedł (wszystkie platformy razem, meta — przeżywa restart). Bierzemy
@@ -325,6 +365,7 @@ export class CalloutAutoPublisher {
     }
     this.d = deps;
     this.cfg = loadConfig(deps.getMeta(META_KEY));
+    this.drop = loadDropGuardState(deps.getMeta(DROP_GUARD_KEY));
     try {
       const raw = JSON.parse(deps.getMeta(LAST_PUBLISHED_KEY) ?? '{}');
       if (raw && typeof raw === 'object') this.lastPublished = raw;
@@ -426,6 +467,13 @@ export class CalloutAutoPublisher {
     const reenabled = next.enabled && !this.cfg.enabled;
     this.cfg = next;
     this.d.setMeta(META_KEY, JSON.stringify(next));
+    // hamulec wyłączony w trakcie wstrzymania — callouty ruszają od razu, nie dopiero przy następnej cenie
+    if (!next.dropGuard.enabled && this.drop.paused) {
+      this.drop.paused = null;
+      this.drop.lastEvent = { at: this.now(), kind: 'resume', text: 'Hamulec spadku wyłączony — callouty wznowione.' };
+      this.record({ at: this.now(), platform: 'Hamulec', account: null, status: 'skipped', message: this.drop.lastEvent.text });
+      this.saveDropGuard(this.now());
+    }
     for (const r of Object.values(this.runs)) {
       // ponowne włączenie = znowu szybka pierwsza publikacja; zmiana tempa = nowe terminy
       if (reenabled) r.firstFor = null;
@@ -433,6 +481,11 @@ export class CalloutAutoPublisher {
     }
     this.tick();
     return this.status();
+  }
+
+  /** Ile publikacji platformy trwa teraz (np. FOMO kupuje za cash — wtedy nie ruszamy USDC kont). */
+  inFlight(platform: AutoPlatform): number {
+    return this.runs[platform].inFlight;
   }
 
   status(): AutoStatus {
@@ -451,6 +504,7 @@ export class CalloutAutoPublisher {
       running: busy.length > 0,
       current: busy.length ? busy.map((p) => (this.runs[p].inFlight > 1 ? `${PLATFORM_LABEL[p]} ×${this.runs[p].inFlight}` : PLATFORM_LABEL[p])).join(', ') : null,
       history: this.history,
+      dropGuard: DROP_GUARD_ON ? dropGuardStatus(this.drop, this.cfg.dropGuard, t?.key ?? null, this.now()) : undefined,
     };
   }
 
@@ -491,15 +545,20 @@ export class CalloutAutoPublisher {
    */
   tick(): void {
     const target = this.target();
+    const now = this.now();
+    // ceny zbieramy także przy wyłączonych calloutach — włączenie w trakcie zjazdu ceny od razu trafia na wstrzymanie
+    if (target && DROP_GUARD_ON) this.sampleDropGuard(target, now);
     if (!this.cfg.enabled || !target) {
       for (const r of Object.values(this.runs)) r.nextAt = null;
       return;
     }
-    const now = this.now();
+    // hamulec spadku (pump.fun, GMGN): nowe callouty tych platform nie startują (trwające kończą się normalnie);
+    // po wznowieniu terminy liczą się od nowa. FOMO publikuje dalej
+    const braked = DROP_GUARD_ON && isPaused(this.drop, this.cfg.dropGuard, target.key);
     const active = new Set(this.activePlatforms(target));
     for (const p of AUTO_PLATFORMS) {
       const r = this.runs[p];
-      if (!active.has(p)) {
+      if (!active.has(p) || (braked && DROP_GUARD_PLATFORMS.has(p))) {
         r.nextAt = null;
         continue;
       }
@@ -512,6 +571,42 @@ export class CalloutAutoPublisher {
       r.firstFor = target.key;
       r.nextAt = now + this.interval();
       void this.launch(p, target);
+    }
+  }
+
+  /** Próbka ceny celu dla hamulca spadku (co DROP_GUARD_SAMPLE_MS, w tle — tick nie czeka na odpowiedź). */
+  private sampleDropGuard(target: AutoTarget, now: number): void {
+    if (!this.d.priceUsd || this.dropFetching || now - this.dropSampleAt < DROP_GUARD_SAMPLE_MS) return;
+    this.dropFetching = true;
+    this.dropSampleAt = now;
+    void this.d
+      .priceUsd(target)
+      .catch(() => null)
+      .then((price) => {
+        if (price !== null) this.applyPrice(target.key, this.now(), price);
+      })
+      .finally(() => {
+        this.dropFetching = false;
+      });
+  }
+
+  /** Nowa cena → hamulec; zmiana stanu trafia do dziennika i od razu do meta. */
+  private applyPrice(key: string, at: number, price: number): void {
+    const change = observePrice(this.drop, this.cfg.dropGuard, key, at, price);
+    if (change) {
+      this.record({ at, platform: 'Hamulec', account: null, status: 'skipped', message: change.text });
+      // wstrzymanie: terminy znikają od razu (panel); wznowienie: liczą się od nowa przy następnym tiku
+      for (const p of DROP_GUARD_PLATFORMS) this.runs[p].nextAt = null;
+    }
+    if (change || at - this.dropSaveAt >= DROP_GUARD_SAVE_MS) this.saveDropGuard(at);
+  }
+
+  private saveDropGuard(at: number): void {
+    this.dropSaveAt = at;
+    try {
+      this.d.setMeta(DROP_GUARD_KEY, JSON.stringify(this.drop));
+    } catch (err) {
+      logger.warn({ err }, 'auto-callout: nie zapisałem stanu hamulca spadku');
     }
   }
 
@@ -554,6 +649,29 @@ export class CalloutAutoPublisher {
     this.saveHistory();
     const log = item.status === 'ready' ? logger.info.bind(logger) : logger.warn.bind(logger);
     log({ platform: item.platform, account: item.account, status: item.status }, `auto-callout: ${item.message}`);
+  }
+
+  /** FOMO w trybie „managed” (pozycje trzymane dłużej, księga fomoPositions) */
+  managedFomo(): boolean {
+    return this.cfg.platforms.fomo.holdMode === 'managed' && !!this.d.fomoBook;
+  }
+
+  /**
+   * Kolejka FOMO w trybie „managed”: konto publikuje ponownie dopiero, gdy kolejka przejdzie przez pozostałe konta —
+   * publikować mogą tylko konta z najmniejszą liczbą Thesis na tym tokenie. Konta, które ostatnio próbowały i nie
+   * opublikowały (brak środków, wylogowane), wstrzymują kolejkę najwyżej 15 min. Konta w trakcie wyjścia z pozycji odpadają.
+   */
+  private fomoQueue(order: AutoWallet[], target: AutoTarget, tried: Map<number, number>): AutoWallet[] {
+    const book = this.d.fomoBook!;
+    const tok = target.tokenAddress;
+    const pub = this.lastPublished.fomo ?? {};
+    const now = this.now();
+    const failing = (w: AutoWallet) => (tried.get(w.id) ?? 0) > (pub[w.id] ?? 0) && now - (tried.get(w.id) ?? 0) < 15 * 60_000;
+    const pool = order.filter((w) => !book.busy(w.id));
+    if (pool.length === 0) return [];
+    const healthy = pool.filter((w) => !failing(w));
+    const min = Math.min(...(healthy.length ? healthy : pool).map((w) => book.roundOf(tok, w.id)));
+    return pool.filter((w) => book.roundOf(tok, w.id) <= min).sort((a, b) => Number(failing(a)) - Number(failing(b)));
   }
 
   async publishOn(platform: AutoPlatform, on: AutoTarget | SessionRecord): Promise<AutoHistoryItem> {
@@ -609,8 +727,11 @@ export class CalloutAutoPublisher {
     const fresh = pool.filter((w) => !isUsed(w)).sort(byTried);
     const again = pool.filter(isUsed).sort(byPosted);
     const bySize = (list: AutoWallet[]) => [...list.filter((w) => !small(w)), ...list.filter(small)];
-    const order = [...bySize(fresh), ...bySize(again)];
+    let order = [...bySize(fresh), ...bySize(again)];
+    const managed = platform === 'fomo' && this.managedFomo();
+    if (managed) order = this.fomoQueue(order, target, tried);
     if (order.length === 0) {
+      if (managed) return item(null, 'skipped', 'FOMO: żadne konto nie może teraz publikować (kolejka czeka na pozostałe konta albo trwa wyjście z pozycji)');
       return item(null, 'skipped', `wszystkie zalogowane konta ${label} mają już aktywny callout na tym tokenie, a aktualizacja nie była dostępna`);
     }
     const notes: string[] = [];
@@ -648,13 +769,30 @@ export class CalloutAutoPublisher {
           } else if (opened.reason) return item(wallet.label, 'no_position', `nie udało się otworzyć pozycji pod callout: ${opened.reason}`);
         }
         attempts++;
+        // tryb „managed”: konto ma pozycję — gdy jest widoczna (≥ próg), Thesis bez zakupu i bez mostu; poniżej progu
+        // „reopen” sprzedaje ją najpierw, „topup” zostawia dokupienie stronie fomo
+        let skipFunding = false;
+        if (managed && this.d.fomoBook) {
+          const pos = this.d.fomoBook.get(wallet.id);
+          if (pos && pos.token.toLowerCase() === target.tokenAddress.toLowerCase()) {
+            const v = this.d.fomoBook.valueUsd(pos);
+            if (v !== null && v >= FOMO_MIN_VISIBLE_USD + 0.5) skipFunding = true;
+            else if (this.cfg.platforms.fomo.belowMin === 'reopen') {
+              const c = await this.d.fomoBook.closeNow(wallet.id, `ponowne otwarcie (pozycja ${v === null ? 'bez wyceny' : `$${v.toFixed(2)}`} poniżej progu widoczności)`);
+              if (!c) {
+                notes.push(`${wallet.label}: nie sprzedałem starej pozycji przed ponownym otwarciem`);
+                continue;
+              }
+            }
+          }
+        }
         // tokeny kupione przy publikacji przez stronę platformy sprzedamy po calloucie — saldo przed publikacją
         if (platformBuys && this.d.platformSell) before = await platformBalance(this.d.platformSell, wallet.id, target.tokenAddress, target.chain);
         // strona kupi tylko, gdy konto nie ma tokena — wtedy przygotowujemy jej środki (FOMO: USDC z SOL konta)
         // FOMO nie widzi tokenów leżących na portfelu (resztki po handlu) jako pozycji i i tak każe kupić — środki
         // przygotowujemy zawsze (fundBuy sam nic nie robi, gdy cash wystarcza); 10.12: Arnoldigoati z 7870 XANAI na
         // portfelu nie dostał USDC i FOMO odmówiło zakupu przy $1,79 cash
-        if (platformBuys && driver.fundPlatformBuy && (platform === 'fomo' || !(before !== null && before > 0n))) {
+        if (platformBuys && !skipFunding && driver.fundPlatformBuy && (platform === 'fomo' || !(before !== null && before > 0n))) {
           funding = await driver.fundPlatformBuy(wallet.id, target, this.cfg).catch((err): PlatformFunding => ({ note: ` Nie przygotowałem środków na zakup: ${err instanceof Error ? err.message : String(err)}.`, restore: async () => '' }));
         }
         let r = await this.publishFrom(platform, target, wallet, text, item, !platformBuys);
@@ -663,6 +801,12 @@ export class CalloutAutoPublisher {
           const back = await funding.restore();
           r = { ...r, message: `${r.message}${funding.note}${back}` };
           funding = null;
+        }
+        this.trackBuy(r, target);
+        try {
+          this.d.recordEvent?.({ sessionId: target.session?.id ?? null, platform: r.platform, account: r.account, chain: target.chain, tokenAddress: target.tokenAddress, status: r.status });
+        } catch (err) {
+          logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'callout: zapis publikacji nieudany');
         }
         if (MARK_USED.has(r.status)) {
           used.set(wallet.id, this.now());
@@ -691,6 +835,14 @@ export class CalloutAutoPublisher {
         if (funding) void funding.restore();
       }
       if (!published) continue;
+      // tryb „managed”: pozycja zostaje w księdze (wyjście: stop-loss / trailing / czas / zmiana tokena)
+      if (managed && this.d.fomoBook && (published.status === 'ready' || published.status === 'unconfirmed' || published.bought)) {
+        const m = /Kupiłem pozycję za \$(\d+(?:\.\d+)?)/.exec(published.message);
+        const p = await this.d.fomoBook.onPublished(wallet, target.chain, target.tokenAddress, published.bought && m ? Number(m[1]) : 0);
+        const v = this.d.fomoBook.valueUsd(p);
+        const until = new Date(p.sellAt).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Warsaw' });
+        return { ...published, message: `${published.message} Trzymam pozycję (Thesis nr ${p.theses}${p.topUps ? `, dokupień ${p.topUps}` : ''}${v !== null ? `, wartość ok. $${v.toFixed(2)}` : ''}), wyjście najpóźniej o ${until}.` };
+      }
       // FOMO: pozycja zostaje (na stałe albo na `holdSeconds`), żeby thesis był widoczny na FOMO i w feedzie GMGN
       if (published.status === 'ready' && platform === 'fomo' && !published.soldOnPage && this.cfg.platforms.fomo.holdMode !== 'sell') {
         const fomo = this.cfg.platforms.fomo;
@@ -740,6 +892,7 @@ export class CalloutAutoPublisher {
         let note = ` ${page.message}`;
         const buy = /Kupiłem pozycję za \$(\d+(?:\.\d+)?)/.exec(r.message);
         const got = /wróciło ok\. \$(-?\d+(?:\.\d+)?)/.exec(page.message);
+        if (got) this.trackVolume(r, target, 'sell', Number(got[1]));
         if (buy && got) {
           const buyUsd = Number(buy[1]);
           const proceedsUsd = Number(got[1]);
@@ -755,6 +908,22 @@ export class CalloutAutoPublisher {
     return this.sellAfterCallout(r, wallet, target, platformBuys, before);
   }
 
+  /** zakup pod callout poza księgą sesji (komunikat strony / bota) → wolumen */
+  private trackBuy(r: AutoHistoryItem, target: AutoTarget): void {
+    const m = /Kupiłem pozycję za \$(\d+(?:\.\d+)?)|pozycję pod callout za ok\. (\d+(?:\.\d+)?)/.exec(r.message);
+    const usd = m ? Number(m[1] ?? m[2]) : 0;
+    if (usd > 0) this.trackVolume(r, target, 'buy', usd);
+  }
+
+  private trackVolume(r: AutoHistoryItem, target: AutoTarget, side: 'buy' | 'sell', usd: number): void {
+    if (!(usd > 0) || !this.d.recordVolume) return;
+    try {
+      this.d.recordVolume({ sessionId: target.session?.id ?? null, platform: r.platform, account: r.account, chain: target.chain, tokenAddress: target.tokenAddress, side, usd });
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'callout: zapis wolumenu nieudany');
+    }
+  }
+
   private async sellAfterCallout(r: AutoHistoryItem, wallet: AutoWallet, target: AutoTarget, platformBuys: boolean, before: bigint | null): Promise<AutoHistoryItem> {
     let note = '';
     if (target.session && !platformBuys && this.d.sellPositions) {
@@ -767,7 +936,10 @@ export class CalloutAutoPublisher {
     }
     // FOMO sprzedało już pozycję na stronie (pieniądze w „cash”) — nic do sprzedania na łańcuchu
     if (before !== null && this.d.platformSell && !r.soldOnPage) {
-      note += await withDeadline(sellPlatformBuy(this.d.platformSell, wallet.id, target.tokenAddress, target.chain, before, !!r.bought), PLATFORM_SELL_TIMEOUT_MS, () => ' Sprzedaż tokenów spod calloutu jeszcze trwa.');
+      const sold = await withDeadline(sellPlatformBuy(this.d.platformSell, wallet.id, target.tokenAddress, target.chain, before, !!r.bought), PLATFORM_SELL_TIMEOUT_MS, () => ' Sprzedaż tokenów spod calloutu jeszcze trwa.');
+      note += sold;
+      const back = /wróciło ok\. \$(-?\d+(?:\.\d+)?)/.exec(sold);
+      if (back) this.trackVolume(r, target, 'sell', Number(back[1]));
     }
     // koszt calloutu: zakup (z komunikatu strony) minus to, co wróciło ze sprzedaży
     const buy = /Kupiłem pozycję za \$(\d+(?:\.\d+)?)|pozycję pod callout za ok\. (\d+(?:\.\d+)?)/.exec(r.message);
@@ -904,7 +1076,8 @@ function mergeConfig(cur: AutoConfig, patch: unknown): unknown {
   const p = patch as Partial<AutoConfig> & { platforms?: Record<string, object> };
   const platforms = { ...cur.platforms } as Record<string, object>;
   for (const [k, v] of Object.entries(p.platforms ?? {})) platforms[k] = { ...(platforms[k] ?? {}), ...v };
-  return { ...cur, ...p, platforms };
+  const dropGuard = p.dropGuard && typeof p.dropGuard === 'object' ? { ...cur.dropGuard, ...p.dropGuard } : cur.dropGuard;
+  return { ...cur, ...p, platforms, dropGuard };
 }
 
 /**

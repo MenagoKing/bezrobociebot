@@ -98,6 +98,8 @@ const RISK_GROUPS: FieldGroup[] = [
     fields: [
       { key: 'maxSessionLossUsd', label: 'Maks. strata sesji', type: 'number', unit: 'USD', step: 0.1, def: 0.5, help: '0 = wyłączone' },
       { key: 'maxSessionLossPct', label: 'Maks. strata sesji', type: 'number', unit: '%', step: 1, def: 40, help: '0 = wyłączone' },
+      { key: 'tokenDropPausePct', label: 'Bezpiecznik: wstrzymaj przy spadku ceny tokena o', type: 'number', unit: '%', step: 1, def: 30, help: 'od szczytu z okna poniżej; 0 = wyłączone. Wznowienie: przycisk „Wznów” — strata i szczyt liczą się wtedy od nowa' },
+      { key: 'tokenDropWindowMin', label: 'Bezpiecznik: okno szczytu ceny', type: 'number', unit: 'min', step: 5, def: 60 },
       { key: 'maxCostsUsd', label: 'Maks. koszty (prowizje + opłaty + rent)', type: 'number', unit: 'USD', step: 0.1, def: 0.6, help: '0 = wyłączone' },
       { key: 'onLimitBreach', label: 'Po przekroczeniu limitu', type: 'select', options: [['pause', 'Wstrzymaj sesję'], ['stop_and_liquidate', 'Zatrzymaj i sprzedaj wszystko']], def: 'pause' },
     ],

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import type { Position, SessionRecord } from '../../shared/types.ts';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
 import type { SettingsService } from '../src/config/settingsService.ts';
 import { acquireInstanceLock } from '../src/core/instanceLock.ts';
@@ -20,6 +21,7 @@ import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, buildCloseAccountsTx } from '.
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-critical-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
+useLegacySizing(ctx);
 after(async () => {
   await stopServices(ctx);
   ctx.db.close();

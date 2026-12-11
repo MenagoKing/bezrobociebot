@@ -7,6 +7,7 @@ import { ImagesEditor } from '../components/CalloutImages.tsx';
 import { CalloutSectionCards, CalloutSectionHeader, useCalloutSections, type CalloutSectionsState } from '../components/CalloutSections.tsx';
 import { DrawnText, TemplateBar, TemplatesEditor, useCalloutTemplates, type CalloutTemplatesState } from '../components/CalloutTemplates.tsx';
 import { ExtLink } from '../components/ExtLink.tsx';
+import { FomoPositionsPanel } from '../components/FomoPositionsPanel.tsx';
 import { ActionButton, Badge, ConfirmModal, Dropdown, Empty, InfoTip, Modal, PageHeader, PageIcons, Panel, Toggle, useNow } from '../components/ui.tsx';
 import { fmtSol, fmtUsd, shortAddr } from '../format.ts';
 import { CALLOUT_TIER_LABEL, CALLOUT_TIER_RULES, FOMO_MIN_VISIBLE_USD, GMGN_MIN_HOLD_USD, tierAllowed, type CalloutTierRule } from '../../../shared/calloutPlatforms.ts';
@@ -21,9 +22,10 @@ const POOL_CHAIN_KEY = 'soldesk.callout.poolChain';
 const GROUPS_KEY = 'soldesk.callout.collapsedGroups';
 
 /** Zakładki strony Callout (wybór zapamiętany w przeglądarce). */
-type CalloutTab = 'auto' | 'manual' | 'templates';
+type CalloutTab = 'auto' | 'fomo' | 'manual' | 'templates';
 const CALLOUT_TABS: [CalloutTab, string][] = [
   ['auto', 'Auto-callouty'],
+  ['fomo', 'FOMO pozycje'],
   ['manual', 'Ręczny callout'],
   ['templates', 'Szablony calloutów'],
 ];
@@ -39,9 +41,9 @@ const CALLOUT_CSS = `
 .co-page.side-closed { grid-template-columns: minmax(0, 1fr) 46px; }
 .co-page.no-side { grid-template-columns: minmax(0, 1fr); }
 /* zwinięty panel kont: pionowy pasek po prawej */
-.co-side-strip { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 46px; min-height: 220px; padding: 14px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--muted); cursor: pointer; }
+.co-side-strip { display: flex; align-items: center; gap: 10px; width: 100%; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--muted); cursor: pointer; }
 .co-side-strip:hover { border-color: var(--line-2); color: var(--text); }
-.co-side-strip-label, .co-side-strip-total { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 12px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; }
+.co-side-strip-label, .co-side-strip-total { font-size: 12px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; }
 .co-side-strip-total { font-family: var(--mono); font-weight: 500; text-transform: none; letter-spacing: 0; }
 .co-side-strip .co-count { margin: 0; }
 /* szablony calloutów: duże karty */
@@ -871,7 +873,7 @@ export function Callout() {
       <style>{CALLOUT_CSS}</style>
       <PageHeader icon={PageIcons.megaphone} title="Callout" desc="Auto-callouty na serwerze, ręczna publikacja i szablony w zakładkach — konta zawsze po prawej." />
 
-      <div className={`co-page${tab === 'templates' ? ' no-side' : sideOpen ? ' side-open' : ' side-closed'}`}>
+      <div className="co-page no-side">
       <div className="co-main">
       <div className="co-tabs" role="tablist" aria-label="Callout">
         {CALLOUT_TABS.map(([id, label]) => (
@@ -883,6 +885,8 @@ export function Callout() {
                   <span className={`co-state-dot ${auto.st?.config.enabled ? 'on' : 'off'}`} />
                   {auto.st ? (auto.st.config.enabled ? 'włączone' : 'wyłączone') : '…'}
                 </>
+              ) : id === 'fomo' ? (
+                (auto.st?.config.platforms as { fomo?: { holdMode?: string } } | undefined)?.fomo?.holdMode === 'managed' ? 'trzymanie włączone' : 'trzymanie wyłączone'
               ) : id === 'manual' ? (
                 'jeden post teraz'
               ) : (
@@ -896,6 +900,8 @@ export function Callout() {
       <div hidden={tab !== 'auto'}>
         <AutoCalloutTab st={auto.st} setSt={auto.setSt} sections={sections} onOpenTemplates={() => setTab('templates')} />
       </div>
+
+      <div hidden={tab !== 'fomo'}>{tab === 'fomo' && <FomoPositionsPanel />}</div>
 
       <div hidden={tab !== 'manual'}>
         <div className="co-manual">
@@ -1097,10 +1103,8 @@ export function Callout() {
         </div>
       </div>
 
-      </div>
-
       {tab !== 'templates' && (
-      <div className="co-side">
+      <div className="co-below">
         <WalletsPanel
           open={sideOpen}
           onToggle={toggleSide}
@@ -1118,6 +1122,8 @@ export function Callout() {
         />
       </div>
       )}
+      </div>
+
       </div>
     </div>
   );
@@ -1629,6 +1635,8 @@ interface AutoCalloutStatus {
   running: boolean;
   current: string | null;
   history: { at: number; platform: string; account: string | null; status: string; message: string }[];
+  /** hamulec spadku ceny (starszy serwer go nie wysyła) */
+  dropGuard?: { enabled: boolean; paused: boolean; text: string; dropFromPeakPct: number | null; pausedSince: number | null };
 }
 const AUTO_PLATFORM_LABEL: Record<AutoPlatformId, string> = { pumpfun: 'pump.fun', gmgn: 'GMGN', fomo: 'FOMO' };
 
@@ -1702,13 +1710,19 @@ function AutoCalloutTab({ st, setSt, sections, onOpenTemplates }: { st: AutoCall
     if (Number.isFinite(v) && v >= min && v <= max && v !== current) void save(patch(v));
   };
   const nextIn = st.nextAt ? Math.max(0, Math.round((st.nextAt - now) / 1000)) : null;
+  // hamulec spadku wstrzymuje tylko pump.fun i GMGN — FOMO publikuje dalej
+  const braked = ''; // hamulec spadku wyłączony (11.12)
   const state = !c.enabled
     ? { tone: 'off', text: 'Wyłączone' }
     : !st.target
       ? { tone: 'wait', text: 'Czeka na sesję albo token (CA)' }
       : st.running
-        ? { tone: 'on', text: `Publikuję${st.current ? ` · ${st.current}` : ''}${nextIn !== null ? ` · następna za ${nextIn} s` : ''}` }
-        : { tone: 'on', text: nextIn !== null ? `Działa · następna za ${nextIn} s` : 'Działa · planuję…' };
+        ? { tone: 'on', text: `Publikuję${st.current ? ` · ${st.current}` : ''}${nextIn !== null ? ` · następna za ${nextIn} s` : ''}${braked}` }
+        : nextIn !== null
+          ? { tone: 'on', text: `Działa · następna za ${nextIn} s${braked}` }
+          : braked
+            ? { tone: 'wait', text: 'pump.fun i GMGN wstrzymane — spadek ceny' }
+            : { tone: 'on', text: 'Działa · planuję…' };
   const active = sections.sections.find((x) => x.id === sections.active);
   const ok = st.history.filter((h) => h.status === 'ready').length;
   return (
@@ -2205,7 +2219,7 @@ function WalletsPanel({
     !open ? (
       <button type="button" className="co-side-strip" onClick={toggleOpen} aria-expanded={false} title="Rozwiń listę kont">
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <path d="M8.75 3.5 5.25 7l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M5.25 3.5 8.75 7l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
         <span className="co-side-strip-label">Konta</span>
         <span className="co-count">{profiles.length}</span>

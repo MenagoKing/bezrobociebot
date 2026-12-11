@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { sleep } from '../src/core/util.ts';
 import { keypairFromSecret, parseSecretKey } from '../src/solana/keypair.ts';
 
 // Dodatkowe portfele handlowe: limit pozycji na portfel, przypisanie pozycji/zleceń do portfela, rent per portfel.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-tw-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
+useLegacySizing(ctx);
 after(async () => {
   await stopServices(ctx);
   ctx.db.close();

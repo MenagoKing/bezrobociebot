@@ -7,6 +7,7 @@ import { keccak256, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Order, Position, SessionRecord } from '../../shared/types.ts';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { sleep } from '../src/core/util.ts';
 import type { OrderQueueDeps } from '../src/engine/trading.ts';
 import type { EvmClients } from '../src/evm/evmClients.ts';
@@ -15,6 +16,7 @@ import { NotExecutedError, UncertainExecutionError, type ExecContext, type Execu
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-uncertain-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
+useLegacySizing(ctx);
 after(async () => {
   await stopServices(ctx);
   ctx.db.close();

@@ -1,13 +1,17 @@
 import type { ExecutionSummary, Money, Position, SessionRecord, SessionStats, Trade } from '../../../shared/types.ts';
 import type { Repository } from '../db/repository.ts';
 import type { MarketService } from '../market/marketService.ts';
+import { LedgerStats } from './ledgerStats.ts';
 
 /** Statystyki finansowe sesji — zawsze w SOL i USD. */
 export class StatsService {
   private repo: Repository;
   private market: MarketService;
 
+  readonly ledger: LedgerStats;
+
   constructor(repo: Repository, market: MarketService) {
+    this.ledger = new LedgerStats(repo);
     this.repo = repo;
     this.market = market;
   }
@@ -15,7 +19,8 @@ export class StatsService {
   compute(session: SessionRecord, opts: { balanceSol?: number | null; priceSol?: number; solUsd?: number } = {}): SessionStats {
     const positions = this.repo.listPositions(session.id);
     const trades = this.repo.listTrades({ sessionId: session.id, limit: 1_000_000 });
-    const solUsd = opts.solUsd ?? this.market.solUsdNow();
+    // kurs waluty natywnej SIECI SESJI (wcześniej solUsdNow() = kurs aktywnego tokena: zakończona sesja BNB liczona po kursie SOL)
+    const solUsd = opts.solUsd ?? this.market.nativeUsdNow(session.chain);
     const lastTradePrice = trades[0]?.priceSol ?? 0;
     const priceSol =
       opts.priceSol ?? (this.market.token?.address === session.tokenAddress ? this.market.snapshot?.priceSol : undefined) ?? lastTradePrice;
@@ -38,10 +43,18 @@ export class StatsService {
     const unrealizedSol = open.reduce((a, p) => a + (p.amount * priceSol - p.costSol), 0);
     const platformFeesSol = trades.reduce((a, t) => a + t.feeSol, 0);
     const networkFeesSol = trades.reduce((a, t) => a + t.networkFeeSol, 0);
-    const volumeSol = trades.reduce((a, t) => a + t.valueSol, 0);
-    const buyVolumeSol = trades.reduce((a, t) => a + (t.side === 'buy' ? t.valueSol : 0), 0);
+    // wolumen calloutów poza księgą sesji (zakup strony platformy, sprzedaż po calloucie) — w USD, przeliczony po kursie
+    const cv = this.repo.calloutVolumeForSession(session.id);
+    const cvBuySol = solUsd > 0 ? cv.buyUsd / solUsd : 0;
+    const cvSellSol = solUsd > 0 ? cv.sellUsd / solUsd : 0;
+    const tradesVolumeSol = trades.reduce((a, t) => a + t.valueSol, 0);
+    const volumeSol = tradesVolumeSol + cvBuySol + cvSellSol;
+    const buyVolumeSol = trades.reduce((a, t) => a + (t.side === 'buy' ? t.valueSol : 0), 0) + cvBuySol;
     const end = session.endedAt ?? Date.now();
-    const totalPnlSol = currentSol - session.startCapitalSol;
+    // wynik sesji z KSIĘGI (handel − gas − rent + callouty), nie z różnicy sald: przelewy, zasilenia kont i mosty nie są
+    // zyskiem ani stratą sesji. Z tego wyniku korzystają też limity straty sesji
+    const ledger = this.ledger.session(session, { priceSol, nativeUsd: solUsd });
+    const totalPnlSol = solUsd > 0 ? ledger.resultUsd / solUsd : 0;
 
     return {
       sessionId: session.id,
@@ -51,8 +64,8 @@ export class StatsService {
       positionsValue: m(positionsValueSol),
       realizedPnl: { sol: realizedSol, usd: realizedUsd },
       unrealizedPnl: m(unrealizedSol),
-      totalPnl: { sol: totalPnlSol, usd: currentSol * solUsd - session.startCapitalUsd },
-      pnlPct: session.startCapitalSol > 0 ? (totalPnlSol / session.startCapitalSol) * 100 : 0,
+      totalPnl: { sol: totalPnlSol, usd: ledger.resultUsd },
+      pnlPct: session.startCapitalUsd > 0 ? (ledger.resultUsd / session.startCapitalUsd) * 100 : 0,
       platformFees: m(platformFeesSol),
       networkFees: m(networkFeesSol),
       rent: m(session.rentPaidSol),
@@ -61,16 +74,19 @@ export class StatsService {
       sells: trades.filter((t) => t.side === 'sell').length,
       wins: closed.filter((p) => (p.realizedPnlSol ?? 0) >= 0).length,
       losses: closed.filter((p) => (p.realizedPnlSol ?? 0) < 0).length,
-      totalVolume: m(volumeSol),
-      buyVolume: m(buyVolumeSol),
-      sellVolume: m(volumeSol - buyVolumeSol),
-      avgTrade: m(trades.length ? volumeSol / trades.length : 0),
+      // wolumen z księgi (USD z chwili transakcji); w walucie natywnej z sumy transakcji — składniki zawsze się sumują
+      totalVolume: { sol: volumeSol, usd: ledger.volumeUsd },
+      buyVolume: { sol: buyVolumeSol, usd: ledger.buysUsd + ledger.calloutBuyUsd },
+      sellVolume: { sol: volumeSol - buyVolumeSol, usd: ledger.volumeUsd - ledger.buysUsd - ledger.calloutBuyUsd },
+      calloutVolume: { sol: solUsd > 0 ? ledger.calloutVolumeUsd / solUsd : 0, usd: ledger.calloutVolumeUsd },
+      avgTrade: m(trades.length ? tradesVolumeSol / trades.length : 0),
       openPositions: open.length,
       durationSec: Math.max(0, Math.round((end - session.startedAt) / 1000)),
       solUsd,
       nativeSymbol: session.nativeSymbol,
       balanceKnown,
       execution: executionSummary(closed, trades, solUsd),
+      ledger,
     };
   }
 

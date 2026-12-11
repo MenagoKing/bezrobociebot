@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { sleep } from '../src/core/util.ts';
 
 // Awaria procesu w trakcie sesji z otwartą pozycją → po starcie sesja wraca jako wstrzymana,
@@ -13,6 +14,8 @@ test('odzyskiwanie po restarcie: sesja wstrzymana, pozycja zachowana, wznowienie
   const dbFile = path.join(dir, 'test.db');
 
   const first = createApp({ dbFile });
+
+  useLegacySizing(first);
   await first.coordinator.init();
   first.settings.update('trading', { entryScenarios: [], evaluationIntervalSeconds: 60 });
   const session = await first.coordinator.startSession({
@@ -29,6 +32,8 @@ test('odzyskiwanie po restarcie: sesja wstrzymana, pozycja zachowana, wznowienie
   first.db.close();
 
   const second = createApp({ dbFile });
+
+  useLegacySizing(second);
   const loggedErrors: string[] = [];
   second.bus.on('error', (e) => void loggedErrors.push(e.message));
   await second.coordinator.init();

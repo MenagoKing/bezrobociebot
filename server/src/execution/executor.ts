@@ -54,6 +54,12 @@ export class UncertainExecutionError extends Error {}
 export class NotExecutedError extends Error {}
 
 /**
+ * Wycena pokazuje wpływ na cenę ponad limit — zakup pominięty (nic nie poszło do sieci). Limit wpływu przy zakupach
+ * pod callout usunięty (11.12); klasa zostaje, bo obsługuje ją services/holders.ts.
+ */
+export class PriceImpactError extends NotExecutedError {}
+
+/**
  * Sprzedaż pozycji, a w portfelu nie ma już ani jednego tokena (sprzedane poza księgą: ręcznie, callout, „sprzedaj
  * resztki”, wcześniejsza sprzedaż całego salda). Nic nie zostało wysłane do sieci. Kolejka zamyka wtedy pozycję
  * w księdze z zerowym wpływem, zamiast trzymać ją „otwartą” w nieskończoność.

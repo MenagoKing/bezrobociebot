@@ -387,7 +387,7 @@ test('konfiguracja: częściowa zmiana platformy zachowuje resztę', () => {
   auto.setConfig({ platforms: { fomo: { enabled: false } } });
   const c = auto.getConfig();
   assert.equal(c.platforms.fomo.enabled, false);
-  assert.equal(c.platforms.fomo.buyMinUsd, 12);
+  assert.equal(c.platforms.fomo.buyMinUsd, 10); // domyślnie dokładnie minimum widoczności
   assert.equal(c.platforms.gmgn.enabled, true);
 });
 
@@ -557,7 +557,7 @@ test('ręczny callout: te same reguły co auto (poziom portfela, kwota pozycji)'
   assert.match(manualCalloutRule(cfg, 'fomo', 'standard').refused ?? '', /tylko premium/);
   const fomo = manualCalloutRule(cfg, 'fomo', 'premium');
   assert.equal(fomo.refused, null);
-  assert.ok(fomo.buyUsd >= 12 && fomo.buyUsd <= 15 && fomo.minUsd === 12);
+  assert.ok(fomo.buyUsd === 10 && fomo.minUsd === 10);
   const gmgn = manualCalloutRule(cfg, 'gmgn', 'premium');
   assert.ok(gmgn.buyUsd >= 5 && gmgn.buyUsd <= 10);
   assert.equal(manualCalloutRule(cfg, 'pumpfun', 'standard').refused, null);

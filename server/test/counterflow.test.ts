@@ -6,13 +6,15 @@ import { after, test } from 'node:test';
 import type { FlowTrade, MarketAnalysis, MarketSnapshot, Position, TradingConfig } from '../../shared/types.ts';
 import { DEFAULT_TACTICS } from '../../shared/tactics.ts';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { DEFAULT_SETTINGS } from '../src/config/schema.ts';
 import { sleep } from '../src/core/util.ts';
 import { adaptFlowThresholds, dynamicLevels, evaluateFlowEntry, evaluateFlowExit, flowActivity, flowConfig, isQuietMarket, lastTradeSignal, pickFlowExit, readFlow, tradesWord } from '../src/engine/trading.ts';
 import { cacheRefreshMs, pairLiquidityUsd } from '../src/market/liveProvider.ts';
 
 // Taktyka Kontra: reakcja na transakcje na rynku (wszystkie, także z własnych portfeli), losowa kwota, dynamiczne TP/SL.
-const cfg: TradingConfig = { ...DEFAULT_SETTINGS.trading, ...DEFAULT_TACTICS.counterflow, maxOpenPositions: 3 };
+// dawne kwoty ($0,20–1,50) — testy sprawdzają logikę wejścia, nie domyślną wielkość transakcji
+const cfg: TradingConfig = { ...DEFAULT_SETTINGS.trading, ...DEFAULT_TACTICS.counterflow, maxOpenPositions: 3, minTradeUsd: 0.2, maxTradeUsd: 1.5, fixedTradeUsd: 0.5 };
 const now = 1_000_000_000;
 
 let seq = 0;
@@ -210,6 +212,7 @@ test('wyjście: dynamiczne TP/SL po min. czasie; fala kupna sprzedaje najlepszą
 // --- przebieg w silniku: sesja paper na symulatorze, transakcje wstrzyknięte do feedu
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-cf-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
+useLegacySizing(ctx);
 after(async () => {
   await stopServices(ctx);
   ctx.db.close();

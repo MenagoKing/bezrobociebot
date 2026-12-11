@@ -337,4 +337,40 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE wallet_meta ADD COLUMN wallet_group TEXT;
   `,
+  // wolumen calloutów poza księgą sesji: zakupy robione przez stronę platformy / bota poza sesją (FOMO za USDC,
+  // pump.fun „kup za”, GMGN z salda portfela) i sprzedaż tych tokenów po calloucie — do statystyk wolumenu
+  `
+  CREATE TABLE callout_volume (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    session_id INTEGER,
+    platform TEXT NOT NULL,
+    account TEXT,
+    chain TEXT NOT NULL,
+    token_address TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+    usd REAL NOT NULL
+  );
+  CREATE INDEX idx_callout_volume_ts ON callout_volume(ts);
+  CREATE INDEX idx_callout_volume_session ON callout_volume(session_id);
+  `,
+  // każda próba publikacji calloutu (status 'ready' = opublikowany) — do liczby calloutów w sesji i statystyk
+  `
+  CREATE TABLE callout_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    session_id INTEGER,
+    platform TEXT NOT NULL,
+    account TEXT,
+    chain TEXT NOT NULL,
+    token_address TEXT NOT NULL,
+    status TEXT NOT NULL
+  );
+  CREATE INDEX idx_callout_events_ts ON callout_events(ts);
+  CREATE INDEX idx_callout_events_session ON callout_events(session_id);
+  CREATE INDEX idx_positions_closed ON positions(closed_at);
+  CREATE INDEX idx_positions_opened ON positions(opened_at);
+  CREATE INDEX idx_trades_ts ON trades(ts);
+  CREATE INDEX idx_trades_position ON trades(position_id);
+  `,
 ];

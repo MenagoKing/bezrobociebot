@@ -140,6 +140,20 @@ export function EvmChainsPanel() {
           <span className="field-label">Adres API LI.FI (URL, nie klucz — klucz wpisz w panelu „Klucz API LI.FI” wyżej)</span>
           <input className="mono" value={cfg.lifiBaseUrl} onChange={(e) => (setCfg({ ...cfg, lifiBaseUrl: e.target.value }), setDirty(true))} />
         </label>
+        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <Toggle
+            checked={cfg.directDex !== false}
+            onChange={(v) => (setCfg({ ...cfg, directDex: v }), setDirty(true))}
+            label="BNB Chain: wymiana wprost przez PancakeSwap"
+          />
+          <InfoTip>
+            Kupno i sprzedaż na BNB Chain idą wprost przez pulę PancakeSwap V2 albo V3 (para z WBNB): bez prowizji LI.FI (~0,25%), z mniej więcej
+            czterokrotnie mniejszym zużyciem gazu i z minimum na wyjściu liczonym z wyceny puli (poślizg z Ustawienia → Handel). LI.FI jest pytany
+            tylko przy płytkiej puli (wpływ na cenę powyżej 2%) — wtedy wygrywa lepsza wycena — i gdy tokena nie ma w pulach PancakeSwap V2/V3
+            (np. tylko Infinity albo Uniswap v4). Wymiana wprost jest przed wysłaniem symulowana; gdy symulacja ją odrzuci (np. podatek tokena),
+            bot idzie przez LI.FI.
+          </InfoTip>
+        </div>
         <div className="table-wrap" style={{ maxHeight: 'none' }}>
           <table>
             <thead>

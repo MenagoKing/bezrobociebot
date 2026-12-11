@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { createApp, stopServices } from '../src/app.ts';
+import { useLegacySizing } from './legacySizing.ts';
 import { MIGRATIONS } from '../src/db/migrations.ts';
 
 // Migracja 10: zakładki Boty już nie ma — aktywny bot i boty w rezerwie stają się portfelami handlowymi.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soldesk-bots-'));
 const ctx = createApp({ dbFile: path.join(dir, 'test.db') });
+useLegacySizing(ctx);
 after(async () => {
   await stopServices(ctx);
   ctx.db.close();

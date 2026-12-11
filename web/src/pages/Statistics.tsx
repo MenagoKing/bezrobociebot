@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react';
-import type { EquityPoint, Position, SessionRecord, SessionStats, Trade } from '../../../shared/types.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { Position, SessionLedger, SessionRecord, SessionStats, Trade } from '../../../shared/types.ts';
 import { api } from '../api.ts';
-import { EquityChart } from '../components/charts.tsx';
-import { DataTable, Empty, ModeBadge, Modal, Panel, SessionStatusBadge, Stat, Tabs } from '../components/ui.tsx';
+import { DataTable, Empty, ModeBadge, Modal, Panel, SessionStatusBadge } from '../components/ui.tsx';
 import { PositionsTable, TradesTable } from '../components/widgets.tsx';
-import { fmtDateTime, fmtDuration, fmtPct, fmtSol, fmtUsd, pnlClass } from '../format.ts';
+import { fmtDateTime, fmtDuration, fmtUsd, pnlClass } from '../format.ts';
 import { useStore } from '../store.ts';
 import { chainName } from '../chains.ts';
 
@@ -13,84 +12,89 @@ interface SessionDetail {
   stats: SessionStats | null;
   positions: Position[];
   trades: Trade[];
-  equity: EquityPoint[];
 }
 
-type StatItem = [string, { value: string; sub: string }, string?];
-type DetailTab = 'result' | 'trades' | 'costs';
+type SessionRow = SessionRecord & { ledger?: SessionLedger };
+
+const int = (v: number) => v.toLocaleString('pl-PL');
 
 /**
- * Statystyki sesji: na górze cztery najważniejsze liczby (wydane, transakcje, wolumen, PNL), pod nimi zakładki
- * ze szczegółami (kapitał i wynik, transakcje, koszty i jakość wykonania).
+ * Statystyki sesji — z KSIĘGI (transakcje bota + callouty), bez sald portfeli: przelewy, zasilenia kont i mosty nie
+ * są zyskiem ani stratą. Cztery liczby (wolumen, callouty, pozycje, wynik) i rozliczenie: skąd wynik i ile kosztował.
  */
 export function StatsGrid({ stats }: { stats: SessionStats }) {
-  const [tab, setTab] = useState<DetailTab>('result');
-  const sym = stats.nativeSymbol ?? 'SOL';
-  const m = (v: { sol: number; usd: number }, signed = false) => ({ value: fmtUsd(v.usd, signed), sub: fmtSol(v.sol, signed, sym) });
-
-  const details: Record<DetailTab, StatItem[]> = {
-    result: [
-      ['Kapitał początkowy', m(stats.startCapital)],
-      ['Kapitał aktualny', m(stats.currentCapital)],
-      ['Zrealizowany PNL', m(stats.realizedPnl, true), pnlClass(stats.realizedPnl.usd)],
-      ['Niezrealizowany PNL', m(stats.unrealizedPnl, true), pnlClass(stats.unrealizedPnl.usd)],
-      ['Saldo dostępne', m(stats.balance)],
-      ['Wartość pozycji', m(stats.positionsValue)],
-      ['Pozycje z zyskiem / stratą', { value: `${stats.wins} / ${stats.losses}`, sub: `${stats.openPositions} otwartych` }],
-      ['Czas trwania sesji', { value: fmtDuration(stats.durationSec), sub: `${sym}/USD ${stats.solUsd.toFixed(2)}` }],
-    ],
-    trades: [
-      ['Liczba zakupów', { value: String(stats.buys), sub: '' }],
-      ['Liczba sprzedaży', { value: String(stats.sells), sub: `${stats.openPositions} otwartych poz.` }],
-      ...(stats.sellVolume ? [['Uzyskane ze sprzedaży', m(stats.sellVolume)] as StatItem] : []),
-      ['Średnia wartość transakcji', m(stats.avgTrade)],
-    ],
-    costs: [
-      ['Koszty łącznie', m(stats.totalCosts)],
-      ['Opłaty sieci', m(stats.networkFees)],
-      ...(sym === 'SOL' ? [['Rent kont tokenów', m(stats.rent)] as StatItem] : []),
-      ['Prowizje platformy', m(stats.platformFees)],
-      ...execItems(stats),
-    ],
-  };
-
+  const l = stats.ledger;
+  if (!l) return <StatsHero stats={stats} />;
   return (
     <div className="stats-wrap">
       <StatsHero stats={stats} />
-      <Tabs<DetailTab>
-        tabs={[
-          ['result', 'Kapitał i wynik'],
-          ['trades', 'Transakcje'],
-          ['costs', 'Koszty i wykonanie'],
-        ]}
-        value={tab}
-        onChange={setTab}
-      />
-      <div className="stat-list">
-        {details[tab].map(([label, v, cls]) => (
-          <Stat key={label} label={label} value={v.value} sub={v.sub} className={cls} />
-        ))}
+      <Settlement l={l} />
+    </div>
+  );
+}
+
+/** Rozliczenie sesji krok po kroku: handel → koszty → wynik. */
+export function Settlement({ l }: { l: SessionLedger }) {
+  const callouts = Object.entries(l.calloutsByPlatform)
+    .map(([p, c]) => `${p} ${c}`)
+    .join(' · ');
+  return (
+    <div className="ledger-grid">
+      <div className="ledger-col">
+        <div className="ledger-title">Rozliczenie</div>
+        <Line label="Sprzedaże" value={fmtUsd(l.sellsUsd)} sub={`${int(l.sells)} transakcji`} />
+        {l.openValueUsd > 0 && <Line label="Wartość otwartych pozycji" value={fmtUsd(l.openValueUsd)} sub={`${l.positionsOpen} poz., wycena teraz`} />}
+        <Line label="Zakupy" value={fmtUsd(-l.buysUsd, true)} sub={`${int(l.buys)} transakcji`} />
+        <Line label="Handel (przed kosztami)" value={fmtUsd(l.tradingUsd, true)} cls={pnlClass(l.tradingUsd)} strong />
+        <Line label="Gas sieci" value={fmtUsd(-l.gasUsd, true)} sub={l.trades ? `śr. ${fmtUsd(l.gasUsd / l.trades)} / transakcję` : ''} />
+        {l.rentUsd > 0 && <Line label="Rent kont tokenów" value={fmtUsd(-l.rentUsd, true)} />}
+        {(l.calloutBuyUsd > 0 || l.calloutSellUsd > 0) && (
+          <Line label="Callouty (zwrot − zakup)" value={fmtUsd(l.calloutNetUsd, true)} sub={`zakup przez platformę ${fmtUsd(l.calloutBuyUsd)} · zwrot ${fmtUsd(l.calloutSellUsd)}`} cls={pnlClass(l.calloutNetUsd)} />
+        )}
+        <Line label="Wynik sesji" value={fmtUsd(l.resultUsd, true)} cls={pnlClass(l.resultUsd)} strong total />
+      </div>
+      <div className="ledger-col">
+        <div className="ledger-title">Przebieg</div>
+        <Line label="Wolumen bota" value={fmtUsd(l.botVolumeUsd)} sub={`zakupy ${fmtUsd(l.buysUsd)} · sprzedaże ${fmtUsd(l.sellsUsd)}`} />
+        <Line label="Wolumen calloutów" value={fmtUsd(l.calloutVolumeUsd)} sub={`zakupy przez platformę i sprzedaż po calloucie${l.extraTokensUsd > 0 ? ` · w tym tokeny spoza pozycji ${fmtUsd(l.extraTokensUsd)}` : ""}`} />
+        <Line label="Pozycje otwarte w sesji" value={int(l.positionsOpened)} sub={`${int(l.positionsClosed)} zamkniętych · ${l.positionsOpen} otwartych teraz`} />
+        <Line label="Callouty opublikowane" value={int(l.calloutsPosted)} sub={callouts || '—'} />
+        <Line label="Koszty łącznie" value={fmtUsd(l.costsUsd)} sub="gas + rent + strata na calloutach" />
+        <Line label="Czas trwania" value={fmtDuration(l.durationSec)} sub={`${chainName(l.chain)} · ${l.nativeSymbol}`} />
       </div>
     </div>
   );
 }
 
-/** Cztery najważniejsze liczby sesji: wydane, transakcje, wolumen, PNL. */
+function Line(props: { label: string; value: ReactNode; sub?: string; cls?: string; strong?: boolean; total?: boolean }) {
+  return (
+    <div className={`ledger-line${props.strong ? ' strong' : ''}${props.total ? ' total' : ''}`}>
+      <div>
+        <div className="ledger-label">{props.label}</div>
+        {props.sub ? <div className="ledger-sub">{props.sub}</div> : null}
+      </div>
+      <div className={`ledger-value mono ${props.cls ?? ''}`}>{props.value}</div>
+    </div>
+  );
+}
+
+/** Cztery najważniejsze liczby sesji: wolumen, callouty, pozycje, wynik. */
 export function StatsHero({ stats }: { stats: SessionStats }) {
-  const sym = stats.nativeSymbol ?? 'SOL';
-  const txCount = stats.buys + stats.sells;
+  const l = stats.ledger;
+  if (!l) {
+    return (
+      <div className="stats-hero">
+        <HeroStat label="Wolumen" value={fmtUsd(stats.totalVolume.usd)} sub="" />
+        <HeroStat label="Wynik" value={fmtUsd(stats.totalPnl.usd, true)} sub="" className={pnlClass(stats.totalPnl.usd)} accent />
+      </div>
+    );
+  }
   return (
     <div className="stats-hero">
-      <HeroStat label="Wydane" value={stats.buyVolume ? fmtUsd(stats.buyVolume.usd) : '—'} sub={stats.buyVolume ? `na zakupy · ${fmtSol(stats.buyVolume.sol, false, sym)}` : 'na zakupy'} />
-      <HeroStat label="Transakcje" value={txCount.toLocaleString('pl-PL')} sub={`${stats.buys} kupna · ${stats.sells} sprzedaży`} />
-      <HeroStat label="Wolumen" value={fmtUsd(stats.totalVolume.usd)} sub={fmtSol(stats.totalVolume.sol, false, sym)} />
-      <HeroStat
-        label="PNL"
-        value={fmtUsd(stats.totalPnl.usd, true)}
-        sub={`${fmtPct(stats.pnlPct)} · ${fmtSol(stats.totalPnl.sol, true, sym)}${stats.balanceKnown === false ? ' · szacunek' : ''}`}
-        className={pnlClass(stats.totalPnl.usd)}
-        accent
-      />
+      <HeroStat label="Wolumen" value={fmtUsd(l.volumeUsd)} sub={`bot ${fmtUsd(l.botVolumeUsd)} · callouty ${fmtUsd(l.calloutVolumeUsd)}`} />
+      <HeroStat label="Callouty" value={int(l.calloutsPosted)} sub="opublikowanych" />
+      <HeroStat label="Pozycje" value={int(l.positionsOpened)} sub={`otwartych · ${int(l.trades)} transakcji`} />
+      <HeroStat label="Wynik sesji" value={fmtUsd(l.resultUsd, true)} sub={`koszty ${fmtUsd(l.costsUsd)} · handel ${fmtUsd(l.tradingUsd, true)}`} className={pnlClass(l.resultUsd)} accent />
     </div>
   );
 }
@@ -134,9 +138,6 @@ function SessionModal({ id, onClose }: { id: number; onClose: () => void }) {
             </span>
           </div>
           {d.stats && <StatsGrid stats={d.stats} />}
-          <Panel title="Historia zmian kapitału (USD)" flush>
-            {d.equity.length > 1 ? <EquityChart points={d.equity} height={220} /> : <Empty>Za mało punktów</Empty>}
-          </Panel>
           <Panel title="Pozycje" flush>
             <PositionsTable positions={d.positions} symbol={d.session.nativeSymbol} />
           </Panel>
@@ -149,87 +150,73 @@ function SessionModal({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
+/** Tabela sesji z rozliczeniem z księgi (używana też w statystykach zaawansowanych). */
+export type SessionsTableRow = Pick<SessionRecord, "id" | "tokenSymbol" | "chain" | "startedAt" | "status"> & { ledger?: SessionLedger };
+
+export function SessionsTable({ rows, onOpen }: { rows: SessionsTableRow[]; onOpen: (id: number) => void }) {
+  return (
+    <DataTable
+      rows={rows}
+      rowKey={(s) => s.id}
+      onRowClick={(s) => onOpen(s.id)}
+      empty="Brak sesji"
+      initialSort={{ key: 'id', dir: -1 }}
+      columns={[
+        { key: 'id', label: '#', render: (s) => <span className="mono">{s.id}</span>, sort: (s) => s.id },
+        { key: 'token', label: 'Token', render: (s) => <b>{s.tokenSymbol}</b>, sort: (s) => s.tokenSymbol },
+        { key: 'chain', label: 'Sieć', render: (s) => chainName(s.chain), sort: (s) => s.chain },
+        { key: 'start', label: 'Start', render: (s) => <span className="mono">{fmtDateTime(s.startedAt)}</span>, sort: (s) => s.startedAt },
+        { key: 'dur', label: 'Czas', render: (s) => fmtDuration(s.ledger?.durationSec), sort: (s) => s.ledger?.durationSec ?? 0 },
+        { key: 'vol', label: 'Wolumen', className: 'num', render: (s) => (s.ledger ? fmtUsd(s.ledger.volumeUsd) : '—'), sort: (s) => s.ledger?.volumeUsd ?? 0 },
+        { key: 'call', label: 'Callouty', className: 'num', render: (s) => (s.ledger ? int(s.ledger.calloutsPosted) : '—'), sort: (s) => s.ledger?.calloutsPosted ?? 0 },
+        { key: 'pos', label: 'Pozycje', className: 'num', render: (s) => (s.ledger ? int(s.ledger.positionsOpened) : '—'), sort: (s) => s.ledger?.positionsOpened ?? 0 },
+        { key: 'costs', label: 'Koszty', className: 'num', render: (s) => (s.ledger ? fmtUsd(s.ledger.costsUsd) : '—'), sort: (s) => s.ledger?.costsUsd ?? 0 },
+        {
+          key: 'pnl',
+          label: 'Wynik',
+          className: 'num',
+          sort: (s) => s.ledger?.resultUsd ?? 0,
+          render: (s) => (s.ledger ? <span className={pnlClass(s.ledger.resultUsd)}>{fmtUsd(s.ledger.resultUsd, true)}</span> : '—'),
+        },
+        { key: 'status', label: 'Status', render: (s) => <SessionStatusBadge status={s.status} /> },
+      ]}
+    />
+  );
+}
+
+export { SessionModal };
+
 export function Statistics() {
   const stats = useStore((s) => s.stats);
   const session = useStore((s) => s.session);
   const historyVersion = useStore((s) => s.historyVersion);
-  const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  const [equity, setEquity] = useState<EquityPoint[]>([]);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [open, setOpen] = useState<number | null>(null);
 
   useEffect(() => {
-    void api.get<SessionRecord[]>('/api/sessions').then(setSessions).catch(() => undefined);
+    void api.get<SessionRow[]>('/api/sessions').then(setSessions).catch(() => undefined);
   }, [historyVersion]);
-
-  useEffect(() => {
-    if (!session) return setEquity([]);
-    const load = () => void api.get<SessionDetail>(`/api/sessions/${session.id}`).then((d) => setEquity(d.equity)).catch(() => undefined);
-    load();
-    const t = setInterval(load, 15_000);
-    return () => clearInterval(t);
-  }, [session?.id]);
 
   const finished = sessions.filter((s) => !['running', 'paused', 'stopping'].includes(s.status));
 
   return (
     <>
       {stats && session ? (
-        <>
-          <Panel title={`Bieżąca sesja #${session.id} — ${session.tokenSymbol}`} flush actions={<a className="btn btn-sm" href={`/api/sessions/${session.id}/export?format=json`}>Eksport raportu</a>}>
-            <StatsGrid stats={stats} />
-          </Panel>
-          <Panel title="Historia zmian kapitału (USD)" flush>
-            {equity.length > 1 ? <EquityChart points={equity} /> : <Empty>Wykres pojawi się po kilku migawkach kapitału</Empty>}
-          </Panel>
-        </>
+        <Panel
+          title={`Bieżąca sesja #${session.id} — ${session.tokenSymbol}`}
+          info="Wynik liczony z księgi transakcji bota i calloutów. Przelewy między kontami, zasilenia, mosty i wymiany na USDC nie są zyskiem ani stratą sesji."
+          flush
+          actions={<a className="btn btn-sm" href={`/api/sessions/${session.id}/export?format=json`}>Eksport raportu</a>}
+        >
+          <StatsGrid stats={stats} />
+        </Panel>
       ) : (
         <Panel title="Bieżąca sesja"><Empty>Brak aktywnej sesji</Empty></Panel>
       )}
       <Panel title={`Zakończone sesje (${finished.length})`} flush>
-        <DataTable
-          rows={finished}
-          rowKey={(s) => s.id}
-          onRowClick={(s) => setOpen(s.id)}
-          empty="Brak zakończonych sesji"
-          initialSort={{ key: 'id', dir: -1 }}
-          columns={[
-            { key: 'id', label: '#', render: (s) => <span className="mono">{s.id}</span>, sort: (s) => s.id },
-            { key: 'token', label: 'Token', render: (s) => <b>{s.tokenSymbol}</b>, sort: (s) => s.tokenSymbol },
-            { key: 'chain', label: 'Sieć', render: (s) => chainName(s.chain), sort: (s) => s.chain },
-            { key: 'mode', label: 'Tryb', render: (s) => <ModeBadge mode={s.mode} /> },
-            { key: 'start', label: 'Start', render: (s) => <span className="mono">{fmtDateTime(s.startedAt)}</span>, sort: (s) => s.startedAt },
-            { key: 'dur', label: 'Czas', render: (s) => fmtDuration(s.summary?.durationSec), sort: (s) => s.summary?.durationSec ?? 0 },
-            { key: 'trades', label: 'Transakcje', className: 'num', render: (s) => (s.summary ? s.summary.buys + s.summary.sells : '—') },
-            { key: 'start$', label: 'Kapitał pocz.', className: 'num', render: (s) => fmtUsd(s.startCapitalUsd) },
-            {
-              key: 'pnl',
-              label: 'Wynik',
-              className: 'num',
-              sort: (s) => s.summary?.totalPnl.usd ?? 0,
-              render: (s) => (s.summary ? <span className={pnlClass(s.summary.totalPnl.usd)}>{fmtUsd(s.summary.totalPnl.usd, true)} ({fmtPct(s.summary.pnlPct)})</span> : '—'),
-            },
-            { key: 'costs', label: 'Koszty', className: 'num', render: (s) => (s.summary ? fmtUsd(s.summary.totalCosts.usd) : '—') },
-            { key: 'status', label: 'Status', render: (s) => <SessionStatusBadge status={s.status} /> },
-          ]}
-        />
+        <SessionsTable rows={finished} onOpen={setOpen} />
       </Panel>
       {open !== null && <SessionModal id={open} onClose={() => setOpen(null)} />}
     </>
   );
-}
-
-/** Koszt obrotu: średni wynik pozycji oraz pomiar wycena Jupitera → wykonanie (transakcje live od wersji z pomiarem). */
-function execItems(stats: SessionStats): StatItem[] {
-  const e = stats.execution;
-  if (!e) return [];
-  const pct = (v: number | null, d = 2) => (v === null ? '—' : `${v.toFixed(d)}%`);
-  const out: StatItem[] = [];
-  if (e.avgRoundTripPct !== null) out.push(['Śr. wynik obrotu', { value: pct(e.avgRoundTripPct), sub: 'kupno + sprzedaż, na pozycję' }, pnlClass(e.avgRoundTripPct)]);
-  if (e.measured === 0) return out;
-  out.push(
-    ['Gorzej niż wycena', { value: pct(e.avgSlipPct), sub: `razem ${fmtUsd(-e.slipCost.usd, true)} · poślizg max ${e.slippageBps !== null ? e.slippageBps / 100 : '—'}%` }, pnlClass(-(e.avgSlipPct ?? 0))],
-    ['Opłata puli', { value: e.avgFeePct === null ? 'brak danych' : pct(e.avgFeePct), sub: e.avgFeePct === null ? 'Jupiter nie podaje opłaty tej puli' : 'z wyceny Jupitera, na transakcję' }],
-    ['Wpływ na cenę', { value: pct(e.avgImpactPct, 3), sub: `wycena → wykonanie ${e.avgQuoteToFillMs === null ? '—' : (e.avgQuoteToFillMs / 1000).toFixed(1) + ' s'} · ${e.measured} transakcji` }],
-  );
-  return out;
 }

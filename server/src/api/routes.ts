@@ -19,6 +19,7 @@ import { registerCalloutRoutes } from '../services/pumpCalloutBrowser.ts';
 import { registerGmgnCalloutRoutes } from '../services/gmgmCalloutBot.ts';
 import { registerFomoCalloutRoutes } from '../services/fomoCalloutBot.ts';
 import { registerFomoUsdcRoutes } from '../services/fomoUsdc.ts';
+import { registerFomoMasterRoutes } from '../services/fomoMaster.ts';
 import { registerBnbUsdcRoutes } from '../services/bnbUsdc.ts';
 import { manualCalloutRule, registerCalloutAutoRoutes } from '../services/calloutAuto.ts';
 import { isEvmAddress } from '../market/provider.ts';
@@ -90,6 +91,15 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     const q = parse(z.object({ address: z.string().min(1), source: z.enum(['live']).default('live') }), req.query);
     return market.preview(q.address, q.source);
   });
+
+  // ---------- holders: wygenerowane konta kupują token sesji ----------
+  app.get('/api/holders/status', async () => ({ run: ctx.holders.status() }));
+  app.post('/api/holders/start', async (req) => {
+    const b = parse(z.object({ count: z.number().int().min(1).max(200), sumUsd: z.number().positive().max(1_000_000) }), req.body);
+    return { run: await ctx.holders.start(b) };
+  });
+  app.post('/api/holders/stop', async () => ({ run: ctx.holders.stop() }));
+  app.post('/api/holders/close', async () => ({ run: ctx.holders.closeNow() }));
 
   // linki do pump.fun / GMGN / eksploratorów otwierane w przeglądarce systemu, nie w panelu
   app.post('/api/open-external', async (req) => {
@@ -350,6 +360,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   // callout na fomo.family (to samo: konto na portfel, ręczne logowanie Apple/Google w oknie, potem tło)
   registerFomoCalloutRoutes(app, ctx.fomoCallout, calloutHold, calloutRule('fomo'), (walletId, buyUsd) => ctx.fomoUsdc.fundBuy(walletId, buyUsd));
   registerFomoUsdcRoutes(app, ctx.fomoUsdc);
+  registerFomoMasterRoutes(app, ctx.fomoMaster);
   registerBnbUsdcRoutes(app, ctx.bnbUsdc);
   // zakładka Overview — pełne salda portfeli (odczyt w tle; POST uruchamia go od razu)
   app.get('/api/overview', async () => ctx.overview.status());
@@ -360,6 +371,18 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   // cash FOMO (USDC na adresie Solany konta) wg adresu portfela BNB — odczyt z łańcucha co ok. 2 min
   app.get('/api/callout/fomo-cash', async () => ctx.fomoCash());
   registerCalloutAutoRoutes(app, ctx.calloutAuto);
+  // pozycje FOMO trzymane dłużej (tryb „managed”): podgląd i ręczne zamknięcie
+  app.get('/api/callout/fomo/positions', async () => ({ ...ctx.fomoBook.status(), managed: ctx.calloutAuto.managedFomo() }));
+  app.post('/api/callout/fomo/positions/:walletId/close', async (req) => {
+    const id = Number((req.params as { walletId: string }).walletId);
+    if (!Number.isInteger(id)) throw new UserError('Złe id portfela');
+    const closed = await ctx.fomoBook.closeNow(id, 'zamknięcie ręczne (panel)');
+    return { ...ctx.fomoBook.status(), justClosed: closed };
+  });
+  app.post('/api/callout/fomo/positions/close-all', async () => {
+    ctx.fomoBook.closeAll('zamknięcie wszystkich (panel)');
+    return ctx.fomoBook.status();
+  });
 
   // ---------- rynek ----------
   app.get('/api/market', async () => ({ token: market.token, snapshot: market.snapshot, analysis: market.analysis, candles: market.candles(), feed: market.feed }));
@@ -389,10 +412,21 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   // zakończona sesja: podsumowanie z chwili zakończenia (kapitał, saldo), a liczby z samych transakcji — przeliczone,
   // żeby starsze sesje też miały pola dodane później (kwota zakupów, koszt obrotu)
   const withTradeStats = (session: NonNullable<ReturnType<typeof repo.getSession>>) => {
-    const fresh = stats.compute(session);
-    return session.summary ? { ...session.summary, buyVolume: fresh.buyVolume, sellVolume: fresh.sellVolume, execution: fresh.execution } : fresh;
+    // kurs z chwili zakończenia (z podsumowania) — nie bieżący kurs innej sieci
+    const fresh = stats.compute(session, session.summary ? { solUsd: session.summary.solUsd, balanceSol: session.summary.balance.sol } : {});
+    return session.summary ? { ...session.summary, totalVolume: fresh.totalVolume, buyVolume: fresh.buyVolume, sellVolume: fresh.sellVolume, calloutVolume: fresh.calloutVolume, totalPnl: fresh.totalPnl, pnlPct: fresh.pnlPct, execution: fresh.execution, ledger: fresh.ledger } : fresh;
   };
-  app.get('/api/sessions', async () => repo.listSessions(200));
+  const ledgerOf = (s: NonNullable<ReturnType<typeof repo.getSession>>) => {
+    const active = coordinator.activeSession()?.id === s.id;
+    if (active) return coordinator.currentStats()?.ledger ?? stats.ledger.session(s, { nativeUsd: market.nativeUsdNow(s.chain) });
+    return stats.ledger.session(s, { priceSol: 0, nativeUsd: s.summary?.solUsd ?? market.nativeUsdNow(s.chain) });
+  };
+  // lista sesji z rozliczeniem z księgi (wolumen, callouty, pozycje, koszty, wynik)
+  app.get('/api/sessions', async () => repo.listSessions(200).map((s) => ({ ...s, ledger: ledgerOf(s) })));
+  app.get('/api/stats/advanced', async (req) => {
+    const { range } = parse(z.object({ range: z.enum(['1h', '3h', '12h', '24h', '7d', '30d', 'all']).default('24h') }), req.query);
+    return stats.ledger.advanced(range, ledgerOf);
+  });
   app.get('/api/sessions/:id', async (req) => {
     const { id } = parse(idParam, req.params);
     const session = repo.getSession(id);
@@ -424,7 +458,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
       exportedAt: new Date().toISOString(),
       session,
       token: repo.getSessionToken(id),
-      stats: active ? coordinator.currentStats() : (session.summary ?? stats.compute(session)),
+      stats: active ? coordinator.currentStats() : withTradeStats(session),
       config: repo.getSessionConfig(id),
       positions: repo.listPositions(id),
       trades,
@@ -432,6 +466,16 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
     };
   });
   app.get('/api/stats/current', async () => coordinator.currentStats());
+  // łączny wolumen w okresach: transakcje bota (live) + callouty poza księgą sesji
+  app.get('/api/stats/volume', async () => {
+    const now = Date.now();
+    const H = 3_600_000;
+    const windows: [string, string, number][] = [['1h', '1 h', H], ['3h', '3 h', 3 * H], ['12h', '12 h', 12 * H], ['24h', '24 h', 24 * H], ['7d', 'Tydzień', 168 * H], ['all', 'Całość', 0]];
+    return windows.map(([key, label, ms]) => {
+      const v = repo.volumeSince(ms ? now - ms : 0);
+      return { key, label, totalUsd: v.tradesUsd + v.calloutsUsd, ...v };
+    });
+  });
 
 
   // ---------- konto i portfel ----------

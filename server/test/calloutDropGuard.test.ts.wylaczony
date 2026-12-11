@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SessionRecord } from '../../shared/types.ts';
+import { CalloutAutoPublisher, type AutoDriver, type CalloutAutoDeps } from '../src/services/calloutAuto.ts';
+import {
+  SMOOTH_N,
+  dropGuardSchema,
+  dropGuardStatus,
+  emptyDropGuardState,
+  isPaused,
+  loadDropGuardState,
+  observePrice,
+  type DropGuardChange,
+  type DropGuardConfig,
+  type DropGuardState,
+} from '../src/services/calloutDropGuard.ts';
+
+// Hamulec auto-calloutów: wstrzymanie przy dużym spadku ceny, samo wznowienie po potwierdzonym dnie.
+
+const MIN = 60_000;
+const cfg = dropGuardSchema.parse({}); // −25% od szczytu z 180 min; wznowienie: +8% od dołka i 15 min bez nowego dołka
+
+/** cena utrzymana przez SMOOTH_N kolejnych próbek (co 20 s od `t`) — mediana ją przyjmuje; zwraca zmianę stanu, jeśli była */
+function hold(s: DropGuardState, c: DropGuardConfig, key: string, t: number, p: number): DropGuardChange {
+  let out: DropGuardChange = null;
+  for (let i = 0; i < SMOOTH_N; i++) out = observePrice(s, c, key, t + i * 20_000, p) ?? out;
+  return out;
+}
+
+test('domyślne progi', () => {
+  assert.deepEqual(cfg, { enabled: true, dropPct: 25, windowMin: 180, reboundPct: 8, calmMin: 15 });
+});
+
+test('wstrzymuje przy spadku o próg od szczytu w oknie, nie wcześniej', () => {
+  const s = emptyDropGuardState();
+  assert.equal(hold(s, cfg, 'k', 0, 100), null);
+  assert.equal(hold(s, cfg, 'k', 10 * MIN, 80), null); // −20%
+  assert.equal(isPaused(s, cfg, 'k'), false);
+  const ch = hold(s, cfg, 'k', 20 * MIN, 75); // −25%
+  assert.equal(ch?.kind, 'pause');
+  assert.match(ch!.text, /−25\.0% od szczytu \$100\.00 sprzed \d+ min/);
+  assert.equal(isPaused(s, cfg, 'k'), true);
+  assert.equal(isPaused(s, cfg, 'inny'), false);
+});
+
+test('pojedynczy skok ceny (jedna próbka) nie wstrzymuje i nie zaniża dołka', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'k', 0, 100);
+  assert.equal(observePrice(s, cfg, 'k', MIN, 15), null); // jedna cena 85% niżej — mediana zostaje 100
+  assert.equal(observePrice(s, cfg, 'k', MIN + 20_000, 100), null);
+  assert.equal(isPaused(s, cfg, 'k'), false);
+
+  hold(s, cfg, 'k', 5 * MIN, 70); // prawdziwy spadek → wstrzymanie, dołek 70
+  assert.equal(isPaused(s, cfg, 'k'), true);
+  observePrice(s, cfg, 'k', 7 * MIN, 10); // skok w dół w trakcie wstrzymania
+  observePrice(s, cfg, 'k', 7 * MIN + 20_000, 70);
+  assert.equal(dropGuardStatus(s, cfg, 'k', 8 * MIN).low, 70, 'dołek nie spadł do 10');
+});
+
+test('szczyt sprzed okna się nie liczy (powolny spadek rozłożony na wiele godzin nie wstrzymuje)', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'k', 0, 100);
+  hold(s, cfg, 'k', 200 * MIN, 80); // szczyt 100 wypadł z okna 180 min
+  assert.equal(hold(s, cfg, 'k', 210 * MIN, 70), null); // −12,5% od 80
+  assert.equal(isPaused(s, cfg, 'k'), false);
+});
+
+test('wznawia dopiero po odbiciu od dołka I ciszy bez nowego minimum', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'k', 0, 100);
+  hold(s, cfg, 'k', 5 * MIN, 70); // wstrzymanie
+  hold(s, cfg, 'k', 10 * MIN, 60); // nowy dołek 60 (od ok. 10 min 20 s)
+  assert.equal(hold(s, cfg, 'k', 12 * MIN, 66), null); // +10%, ale tylko ~2 min od dołka
+  assert.equal(hold(s, cfg, 'k', 20 * MIN, 63), null); // ~10 min od dołka
+  assert.equal(hold(s, cfg, 'k', 27 * MIN, 63), null); // >15 min, ale tylko +5%
+  assert.equal(dropGuardStatus(s, cfg, 'k', 28 * MIN).paused, true);
+  const ch = hold(s, cfg, 'k', 28 * MIN, 65); // +8,3% i >15 min od dołka
+  assert.equal(ch?.kind, 'resume');
+  assert.equal(isPaused(s, cfg, 'k'), false);
+});
+
+test('po wznowieniu spadek liczony od dołka — stary szczyt nie wstrzymuje od razu ponownie', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'k', 0, 100);
+  hold(s, cfg, 'k', 5 * MIN, 60); // wstrzymanie
+  assert.equal(hold(s, cfg, 'k', 25 * MIN, 66)?.kind, 'resume');
+  assert.equal(hold(s, cfg, 'k', 27 * MIN, 64), null); // nadal −36% od 100, ale od dołka/odbicia tylko −3%
+  assert.equal(isPaused(s, cfg, 'k'), false);
+  assert.equal(hold(s, cfg, 'k', 40 * MIN, 49)?.kind, 'pause'); // −25,8% od 66
+});
+
+test('zmiana tokena czyści hamulec; wyłączony hamulec nie wstrzymuje i zwalnia wstrzymanie', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'a', 0, 100);
+  hold(s, cfg, 'a', MIN, 50);
+  assert.equal(isPaused(s, cfg, 'a'), true);
+  observePrice(s, cfg, 'b', 5 * MIN, 1);
+  assert.equal(isPaused(s, cfg, 'b'), false);
+  assert.equal(s.samples.length, 1);
+  assert.deepEqual(s.raw?.map((x) => x.p), [1]);
+
+  const off = { ...cfg, enabled: false };
+  const t = emptyDropGuardState();
+  hold(t, cfg, 'a', 0, 100);
+  hold(t, cfg, 'a', MIN, 50);
+  assert.equal(observePrice(t, off, 'a', 5 * MIN, 50)?.kind, 'resume');
+  assert.equal(hold(t, off, 'a', 6 * MIN, 10), null);
+  assert.equal(isPaused(t, off, 'a'), false);
+});
+
+test('stan przeżywa zapis i odczyt; uszkodzony zapis = pusty stan; brak ceny nic nie zmienia', () => {
+  const s = emptyDropGuardState();
+  hold(s, cfg, 'k', 0, 100);
+  hold(s, cfg, 'k', MIN, 50);
+  const back = loadDropGuardState(JSON.stringify(s));
+  assert.equal(isPaused(back, cfg, 'k'), true);
+  assert.deepEqual(back.raw?.map((x) => x.p), [50, 50, 50]);
+  assert.deepEqual(loadDropGuardState('{zepsute'), emptyDropGuardState());
+  assert.equal(observePrice(back, cfg, 'k', 5 * MIN, 0), null);
+  assert.equal(observePrice(back, cfg, 'k', 5 * MIN, Number.NaN), null);
+  assert.equal(isPaused(back, cfg, 'k'), true);
+});
+
+// --- w auto-publikacji ---
+
+const session = { id: 7, chain: 'solana', tokenAddress: 'Tok111', tokenSymbol: 'TOK', status: 'running' } as unknown as SessionRecord;
+
+function setup(first: number, withFomo = false) {
+  let now = 1_000_000;
+  let price: number | null = first;
+  const meta = new Map<string, string>();
+  let published = 0;
+  const byAddr: Record<string, number> = {};
+  const d: AutoDriver = {
+    supports: (c) => c === 'solana',
+    loggedIn: async (addrs) => new Set(addrs),
+    publish: async (addr) => {
+      published++;
+      byAddr[addr] = (byAddr[addr] ?? 0) + 1;
+      return { status: 'ready', message: 'ok' };
+    },
+    needsPosition: false,
+  };
+  const deps: CalloutAutoDeps = {
+    getMeta: (k) => meta.get(k) ?? null,
+    setMeta: (k, v) => void meta.set(k, v),
+    activeSession: () => session,
+    tokenSymbol: () => 'TOK',
+    templates: () => ['gm {ticker}'],
+    walletsFor: (p) => (p === 'gmgn' ? [{ id: 1, address: 'A1', label: 'one' }] : p === 'fomo' && withFomo ? [{ id: 2, address: 'F1', label: 'fomo' }] : []),
+    openPositionWalletIds: () => new Set([1, 2]),
+    hold: () => () => {},
+    isHeld: () => false,
+    buyFor: () => ({ orderId: 1 }),
+    positionValueUsd: () => 5,
+    orderStatus: () => ({ status: 'filled', error: null }),
+    priceUsd: async () => price,
+    drivers: { pumpfun: d, gmgn: d, fomo: d },
+    now: () => now,
+    sleep: async () => {},
+    random: () => 0.99,
+  };
+  const auto = new CalloutAutoPublisher(deps);
+  auto.setConfig({ enabled: true, platforms: { pumpfun: { tiers: 'all' }, gmgn: { tiers: 'all' }, fomo: { tiers: 'all' } } });
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  /** n tików co `ms` (z próbkowaniem ceny i dokończeniem publikacji w tle) */
+  const run = async (n: number, ms: number) => {
+    for (let i = 0; i < n; i++) {
+      now += ms;
+      auto.tick();
+      await flush();
+    }
+  };
+  return {
+    auto,
+    meta,
+    run,
+    setPrice: (p: number | null) => (price = p),
+    published: () => published,
+    gmgn: () => byAddr.A1 ?? 0,
+    fomo: () => byAddr.F1 ?? 0,
+    advance: (ms: number) => (now += ms),
+  };
+}
+
+test('wstrzymane: harmonogram nie startuje calloutów, dziennik i meta mają wpis; po odbiciu rusza', async () => {
+  const ctx = setup(100);
+  const { auto, meta, run, setPrice } = ctx;
+  await run(10, 2_000); // 20 s przy 100
+  setPrice(70);
+  await run(30, 2_000); // 60 s przy 70 → mediana 70 → wstrzymanie
+  assert.equal(auto.status().dropGuard.paused, true);
+  assert.equal(auto.status().nextAt, null);
+  assert.match(auto.status().history.find((h) => h.platform === 'Hamulec')!.message, /Callouty pump\.fun i GMGN wstrzymane: cena spadła −30\.0%/);
+  assert.equal(JSON.parse(meta.get('callout.dropGuard')!).paused.low, 70);
+
+  const before = ctx.published();
+  await run(150, 2_000); // 5 min wstrzymania
+  assert.equal(ctx.published(), before, 'w trakcie wstrzymania nic nie wystartowało');
+
+  setPrice(76);
+  await run(600, 2_000); // 20 min przy 76: +8,6% od dołka, cisza → wznowienie
+  assert.equal(auto.status().dropGuard.paused, false);
+  assert.ok(auto.status().history.some((h) => /Callouty pump\.fun i GMGN wznowione/.test(h.message)));
+  assert.ok(ctx.published() > before, 'po wznowieniu callouty znowu wychodzą');
+});
+
+test('wyłączenie hamulca w trakcie wstrzymania wznawia od razu i nie gubi pozostałych progów', async () => {
+  const { auto, run, setPrice } = setup(100);
+  await run(10, 2_000);
+  setPrice(50);
+  await run(30, 2_000);
+  assert.equal(auto.status().dropGuard.paused, true);
+  auto.setConfig({ dropGuard: { dropPct: 40 } });
+  assert.equal(auto.getConfig().dropGuard.windowMin, 180);
+  auto.setConfig({ dropGuard: { enabled: false } });
+  assert.equal(auto.getConfig().dropGuard.dropPct, 40);
+  assert.equal(auto.status().dropGuard.paused, false);
+  assert.match(auto.status().history[0]!.message, /Hamulec spadku wyłączony/);
+});
+
+test('ceny zbierane także przy wyłączonych calloutach — włączenie w trakcie zjazdu od razu trafia na wstrzymanie', async () => {
+  const { auto, run, setPrice, published } = setup(100);
+  auto.setConfig({ enabled: false });
+  await run(20, 2_000);
+  setPrice(60);
+  await run(40, 2_000);
+  assert.equal(auto.status().dropGuard.paused, true);
+  auto.setConfig({ enabled: true });
+  await run(60, 2_000);
+  assert.equal(published(), 0, 'po włączeniu nic nie wystartowało — spadek był widoczny wcześniej');
+});
+
+test('hamulec wstrzymuje tylko pump.fun i GMGN — FOMO publikuje dalej', async () => {
+  const ctx = setup(100, true);
+  const { auto, run, setPrice } = ctx;
+  await run(10, 2_000);
+  setPrice(60);
+  await run(30, 2_000);
+  assert.equal(auto.status().dropGuard.paused, true);
+  const g0 = ctx.gmgn();
+  const f0 = ctx.fomo();
+  await run(300, 2_000); // 10 min wstrzymania
+  assert.equal(ctx.gmgn(), g0, 'GMGN stoi');
+  assert.ok(ctx.fomo() > f0, 'FOMO publikuje dalej');
+  assert.match(auto.status().dropGuard.text, /pump\.fun i GMGN/);
+});

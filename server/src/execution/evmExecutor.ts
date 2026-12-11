@@ -6,7 +6,8 @@ import { logger } from '../core/logger.ts';
 import { errorMessage, sleep } from '../core/util.ts';
 import { ERC20_ABI, type EvmClients } from '../evm/evmClients.ts';
 import { buildDirectBuyTx, buildDirectSellTx, PANCAKE_V2_ROUTER } from '../evm/directSwap.ts';
-import { checkQuote, isNoRouteError, lifiBridgeQuote, lifiQuote, lifiRateLimitedMs } from '../evm/lifi.ts';
+import { checkQuote, isNoRouteError, lifiBridgeQuote, lifiQuote, lifiRateLimitedMs, type LifiQuote } from '../evm/lifi.ts';
+import { BSC_CHAIN_ID, bestPancakeQuote, buildPancakeSwap, minOut, routeLabel, WBNB, type PancakeReader } from '../evm/pancake.ts';
 import { EVM_NATIVE } from '../market/provider.ts';
 import { NoTokensError, NotExecutedError, UncertainExecutionError, type ExecContext, type ExecHooks, type Executor, type Fill } from './executor.ts';
 
@@ -116,6 +117,31 @@ function isNetworkError(err: unknown): boolean {
 type Balances = { native: bigint; token: bigint };
 
 /**
+ * Wpływ na cenę w puli PancakeSwap (%), do którego wymieniamy wprost bez pytania LI.FI. Powyżej — pytamy też LI.FI
+ * (może znać głębszą pulę albo trasę przez inny token) i bierzemy lepszą wycenę.
+ */
+export const DIRECT_ONLY_MAX_IMPACT_PCT = 2;
+/** Wymiana wprost wygrywa z LI.FI, gdy daje co najmniej 99,8% jego wyceny (mniej gazu: ~150 tys. zamiast ~650 tys.). */
+const DIRECT_TOLERANCE_PERMILLE = 998n;
+
+/** Gotowa transakcja wymiany. `fallback` — co wysłać zamiast niej, gdy symulacja wymiany wprost się nie powiedzie. */
+interface SwapPlan {
+  to: Hex;
+  data: Hex;
+  value: bigint;
+  gas?: bigint;
+  /** kontrakt, który potrzebuje zgody (approve) na token wejściowy; null = wejściem jest waluta natywna */
+  spender: Hex | null;
+  /** skąd trasa: „PancakeSwap V3 0.25%”, „LI.FI (pancakeswap)”, „PancakeSwap V2 bez minimum” */
+  via: string;
+  /** wymiana wprost — przed wysłaniem sprawdzamy ją symulacją (np. podatek tokena większy niż poślizg → odrzuci) */
+  direct: boolean;
+  fallback?: () => Promise<SwapPlan>;
+}
+
+type QuoteFn = typeof lifiQuote;
+
+/**
  * Wykonanie na sieciach EVM: wycena LI.FI → kontrola (sieć, kwota, allowlista kontraktów) → lokalny podpis (viem)
  * → wysyłka → potwierdzenie → odczyt faktycznych kwot z sald. Sprzedaż zatwierdza (approve) dokładnie sprzedawaną
  * ilość tokena, nigdy nieograniczoną. Klucz prywatny nie opuszcza procesu.
@@ -128,6 +154,7 @@ export class EvmExecutor implements Executor {
   private settings: SettingsService;
   private getAccount: (walletId: number) => PrivateKeyAccount;
   private lifiApiKey: () => string | null;
+  private lifi: QuoteFn;
   private timing: { receiptMs: number; cancelWaitMs: number; pollMs: number };
   /** ile transakcji zastępczych wysłano już dla danego nonce (`chain:adres:nonce`) — każda kolejna z wyższą opłatą */
   private cancelAttempts = new Map<string, number>();
@@ -157,6 +184,8 @@ export class EvmExecutor implements Executor {
     settings: SettingsService;
     getAccount: (walletId: number) => PrivateKeyAccount;
     lifiApiKey: () => string | null;
+    /** testy: atrapa wyceny LI.FI */
+    lifiQuote?: QuoteFn;
     /** czasy oczekiwania (testy): na potwierdzenie, na rozstrzygnięcie po wysłaniu zamiennika, odstęp sprawdzeń */
     timing?: { receiptMs: number; cancelWaitMs: number; pollMs: number };
   }) {
@@ -165,6 +194,7 @@ export class EvmExecutor implements Executor {
     this.settings = deps.settings;
     this.getAccount = deps.getAccount;
     this.lifiApiKey = deps.lifiApiKey;
+    this.lifi = deps.lifiQuote ?? lifiQuote;
     this.timing = deps.timing ?? { receiptMs: 90_000, cancelWaitMs: 60_000, pollMs: 2_000 };
   }
 
@@ -336,31 +366,13 @@ export class EvmExecutor implements Executor {
 
   private async buyOnce(ctx: ExecContext, valueSol: number, hooks: ExecHooks): Promise<Fill> {
     const chain = ctx.token.chain;
-    const { cfg, base, slippage } = this.quoteParams(chain);
     const account = this.getAccount(ctx.walletId);
     const token = ctx.token.address as Hex;
     const wei = BigInt(Math.floor(valueSol * 1e18));
     if (wei <= 0n) throw new Error('Kwota zakupu jest zbyt mała');
-    // po HTTP 429 nie zużywamy limitu LI.FI na nowe zakupy — potrzebny jest do sprzedaży otwartych pozycji
-    const pauseMs = lifiRateLimitedMs();
-    if (pauseMs > 0) throw new NotExecutedError(`LI.FI ograniczył zapytania — nowe zakupy wstrzymane jeszcze ~${Math.ceil(pauseMs / 1000)} s, limit zostaje na sprzedaż`);
-    let to: Hex;
-    let data: Hex;
-    let gas: bigint | undefined;
-    try {
-      const quote = await lifiQuote(base, this.lifiApiKey(), { chainId: cfg.chainId, fromToken: EVM_NATIVE, toToken: token, amount: wei, from: account.address, slippage });
-      checkQuote(quote, { chainId: cfg.chainId, from: account.address, expectValue: wei, allowlist: cfg.routerAllowlist, needsApproval: false });
-      to = quote.transactionRequest.to as Hex;
-      data = quote.transactionRequest.data as Hex;
-      gas = quote.transactionRequest.gasLimit ? BigInt(quote.transactionRequest.gasLimit) : undefined;
-    } catch (err) {
-      // LI.FI odrzuca trasę (zbyt duży price impact / brak płynności) — na BNB Chain próbujemy wprost przez
-      // PancakeSwap, bez minimalnej ilości na wyjściu (świadomie, niezależnie od strat).
-      if (cfg.chainId !== 56 || !isNoRouteError(err)) throw err;
-      ({ to, data } = buildDirectBuyTx(token, account.address));
-    }
+    const plan = await this.checked(chain, account, await this.planSwap(chain, account.address, EVM_NATIVE as Hex, token, wei, { legacy: true, lifiPausedBlocks: true }));
     const pre = await this.balances(chain, account.address, token);
-    const receipt = await this.sendTx(chain, account, { to, data, value: wei, gas }, hooks.onSubmitted);
+    const receipt = await this.sendTx(chain, account, { to: plan.to, data: plan.data, value: plan.value, gas: plan.gas }, hooks.onSubmitted);
     return this.fillFromReceipt(chain, account.address, token, receipt, 'buy', 0n, pre);
   }
 
@@ -395,13 +407,10 @@ export class EvmExecutor implements Executor {
    */
   async swapNativeToToken(walletId: number, chain: string, token: string, wei: bigint): Promise<{ hash: string; received: bigint }> {
     if (wei <= 0n) throw new Error('Kwota zamiany jest zbyt mała');
-    const { cfg, base, slippage } = this.quoteParams(chain);
     const account = this.getAccount(walletId);
-    const quote = await lifiQuote(base, this.lifiApiKey(), { chainId: cfg.chainId, fromToken: EVM_NATIVE, toToken: token as Hex, amount: wei, from: account.address, slippage });
-    checkQuote(quote, { chainId: cfg.chainId, from: account.address, expectValue: wei, allowlist: cfg.routerAllowlist, needsApproval: false });
+    const plan = await this.checked(chain, account, await this.planSwap(chain, account.address, EVM_NATIVE as Hex, token as Hex, wei, { legacy: false, lifiPausedBlocks: false }));
     const pre = await this.balances(chain, account.address, token as Hex);
-    const tx = quote.transactionRequest;
-    const receipt = await this.sendTx(chain, account, { to: tx.to as Hex, data: tx.data as Hex, value: wei, gas: tx.gasLimit ? BigInt(tx.gasLimit) : undefined });
+    const receipt = await this.sendTx(chain, account, { to: plan.to, data: plan.data, value: plan.value, gas: plan.gas });
     const post = await this.balances(chain, account.address, token as Hex);
     return { hash: receipt.transactionHash, received: post.token - pre.token };
   }
@@ -441,36 +450,113 @@ export class EvmExecutor implements Executor {
     return receipt.transactionHash;
   }
 
-  /** Token → waluta natywna przez LI.FI: zgoda (approve), gdy brak, potem swap; zwraca potwierdzenie i koszt zgody. */
+  /**
+   * Token → waluta natywna: trasa (PancakeSwap wprost albo LI.FI), zgoda (approve) dla jej kontraktu, gdy brak,
+   * potem swap; zwraca potwierdzenie i koszt zgody.
+   */
   private async swapToNative(chain: string, account: PrivateKeyAccount, token: Hex, raw: bigint, onSubmitted?: (hash: string, meta: TxMeta) => void) {
-    const { cfg, base, slippage } = this.quoteParams(chain);
-    let spender: Hex;
-    let to: Hex;
-    let data: Hex;
-    let gas: bigint | undefined;
-    try {
-      const quote = await lifiQuote(base, this.lifiApiKey(), { chainId: cfg.chainId, fromToken: token, toToken: EVM_NATIVE, amount: raw, from: account.address, slippage });
-      checkQuote(quote, { chainId: cfg.chainId, from: account.address, expectValue: 0n, allowlist: cfg.routerAllowlist, needsApproval: true });
-      spender = quote.estimate.approvalAddress as Hex;
-      to = quote.transactionRequest.to as Hex;
-      data = quote.transactionRequest.data as Hex;
-      gas = quote.transactionRequest.gasLimit ? BigInt(quote.transactionRequest.gasLimit) : undefined;
-    } catch (err) {
-      // j.w. co przy kupnie: brak trasy w LI.FI — sprzedaż wprost przez PancakeSwap, bez minimalnej ilości na wyjściu.
-      if (cfg.chainId !== 56 || !isNoRouteError(err)) throw err;
-      spender = PANCAKE_V2_ROUTER;
-      ({ to, data } = buildDirectSellTx(token, raw, account.address));
-    }
-    const pub = this.clients.public(chain);
-    const allowance = (await pub.readContract({ address: token, abi: ERC20_ABI, functionName: 'allowance', args: [account.address, spender] })) as bigint;
-    let extraGasWei = 0n;
-    if (allowance < raw) {
-      const approveData = encodeFunctionData({ abi: ERC20_ABI, functionName: 'approve', args: [spender, raw] });
-      extraGasWei = receiptGasCost(await this.sendTx(chain, account, { to: token, data: approveData, value: 0n }));
+    let plan = await this.planSwap(chain, account.address, token, EVM_NATIVE as Hex, raw, { legacy: true, lifiPausedBlocks: false });
+    let extraGasWei = await this.ensureAllowance(chain, account, token, plan.spender, raw);
+    const ok = await this.checked(chain, account, plan);
+    if (ok !== plan) {
+      // symulacja wymiany wprost odrzuciła ją (np. podatek tokena) — trasa zapasowa może mieć inny kontrakt do zgody
+      plan = ok;
+      extraGasWei += await this.ensureAllowance(chain, account, token, plan.spender, raw);
     }
     const pre = await this.balances(chain, account.address, token);
-    const receipt = await this.sendTx(chain, account, { to, data, value: 0n, gas }, onSubmitted);
+    const receipt = await this.sendTx(chain, account, { to: plan.to, data: plan.data, value: 0n, gas: plan.gas }, onSubmitted);
     return { receipt, extraGasWei, pre };
+  }
+
+  /** Zgoda (approve) dokładnie na `raw` tokena dla `spender`, gdy obecna jest mniejsza; zwraca koszt gazu zgody (wei). */
+  private async ensureAllowance(chain: string, account: PrivateKeyAccount, token: Hex, spender: Hex | null, raw: bigint): Promise<bigint> {
+    if (!spender) return 0n;
+    const pub = this.clients.public(chain);
+    const allowance = (await pub.readContract({ address: token, abi: ERC20_ABI, functionName: 'allowance', args: [account.address, spender] })) as bigint;
+    if (allowance >= raw) return 0n;
+    const approveData = encodeFunctionData({ abi: ERC20_ABI, functionName: 'approve', args: [spender, raw] });
+    return receiptGasCost(await this.sendTx(chain, account, { to: token, data: approveData, value: 0n }));
+  }
+
+  /**
+   * Wybór trasy wymiany `amount` z `fromToken` na `toToken` (EVM_NATIVE = waluta natywna). Na BNB Chain najpierw
+   * wycena w pulach PancakeSwap V2/V3 (para z WBNB, zapytania tylko do odczytu): przy małym wpływie na cenę — od razu
+   * wprost, bez LI.FI; przy większym — porównanie z LI.FI i lepsza z nich. Bez puli PancakeSwap — LI.FI jak dotąd.
+   * `legacy` — gdy LI.FI nie zna trasy: ostatnia deska ratunku jak wcześniej, PancakeSwap V2 bez minimum na wyjściu.
+   * `lifiPausedBlocks` — po HTTP 429 z LI.FI zakup, który potrzebowałby LI.FI, czeka (limit zostaje na sprzedaż).
+   */
+  private async planSwap(chain: string, from: Hex, fromToken: Hex, toToken: Hex, amount: bigint, o: { legacy: boolean; lifiPausedBlocks: boolean }): Promise<SwapPlan> {
+    const { cfg, base, slippage } = this.quoteParams(chain);
+    const nativeIn = fromToken.toLowerCase() === EVM_NATIVE;
+    const nativeOut = toToken.toLowerCase() === EVM_NATIVE;
+    const side = nativeIn ? 'kupno' : nativeOut ? 'sprzedaż' : 'zamiana';
+    const useDirect = cfg.chainId === BSC_CHAIN_ID && this.settings.get().evm.directDex !== false && (nativeIn || nativeOut);
+    const reader = this.clients.public(chain) as unknown as PancakeReader;
+    const direct = useDirect
+      ? await bestPancakeQuote(reader, nativeIn ? WBNB : fromToken, nativeOut ? WBNB : toToken, amount).catch((err) => {
+          logger.warn({ chain, side, err: errorMessage(err) }, 'EVM: wycena PancakeSwap nieudana — trasa przez LI.FI');
+          return null;
+        })
+      : null;
+
+    const lifiPlan = async (): Promise<{ plan: SwapPlan; out: bigint }> => {
+      const pauseMs = lifiRateLimitedMs();
+      if (o.lifiPausedBlocks && pauseMs > 0) throw new NotExecutedError(`LI.FI ograniczył zapytania — nowe zakupy wstrzymane jeszcze ~${Math.ceil(pauseMs / 1000)} s, limit zostaje na sprzedaż`);
+      const quote: LifiQuote = await this.lifi(base, this.lifiApiKey(), { chainId: cfg.chainId, fromToken, toToken, amount, from, slippage });
+      checkQuote(quote, { chainId: cfg.chainId, from, expectValue: nativeIn ? amount : 0n, allowlist: cfg.routerAllowlist, needsApproval: !nativeIn });
+      const tx = quote.transactionRequest;
+      return {
+        out: BigInt(quote.estimate.toAmount || quote.estimate.toAmountMin),
+        plan: { to: tx.to as Hex, data: tx.data as Hex, value: nativeIn ? amount : 0n, gas: tx.gasLimit ? BigInt(tx.gasLimit) : undefined, spender: nativeIn ? null : (quote.estimate.approvalAddress as Hex), via: `LI.FI${quote.tool ? ` (${quote.tool})` : ''}`, direct: false },
+      };
+    };
+    const legacyPlan = (): SwapPlan => {
+      const { to, data } = nativeIn ? buildDirectBuyTx(toToken, from) : buildDirectSellTx(fromToken, amount, from);
+      return { to, data, value: nativeIn ? amount : 0n, spender: nativeIn ? null : PANCAKE_V2_ROUTER, via: 'PancakeSwap V2 bez minimum', direct: false };
+    };
+    /** LI.FI, a gdy nie zna trasy — rezerwa jak dotąd (tylko BNB Chain, tylko gdy wołający na nią pozwala) */
+    const viaLifi = async (): Promise<SwapPlan> => {
+      try {
+        return (await lifiPlan()).plan;
+      } catch (err) {
+        if (cfg.chainId !== BSC_CHAIN_ID || !o.legacy || !isNoRouteError(err)) throw err;
+        return legacyPlan();
+      }
+    };
+
+    if (!direct) return viaLifi();
+    const directPlan = (): SwapPlan => {
+      const tx = buildPancakeSwap(direct, { to: from, minOut: minOut(direct.amountOut, slippage * 10_000), nativeIn, nativeOut });
+      return { ...tx, via: routeLabel(direct.route), direct: true, fallback: viaLifi };
+    };
+    if (direct.impactPct <= DIRECT_ONLY_MAX_IMPACT_PCT) return directPlan();
+    // płytka pula: LI.FI może znać lepszą trasę — porównanie wycen (LI.FI już po swojej prowizji)
+    let lifi: { plan: SwapPlan; out: bigint } | null = null;
+    try {
+      lifi = await lifiPlan();
+    } catch (err) {
+      logger.info({ chain, side, impactPct: Math.round(direct.impactPct * 10) / 10, err: errorMessage(err) }, 'EVM: LI.FI bez wyceny — wymiana wprost przez PancakeSwap');
+    }
+    if (!lifi || direct.amountOut * 1000n >= lifi.out * DIRECT_TOLERANCE_PERMILLE) return directPlan();
+    return lifi.plan;
+  }
+
+  /**
+   * Wymiana wprost przez PancakeSwap: najpierw symulacja (eth_call, nic nie jest wysyłane). Odrzucona (podatek tokena
+   * większy niż poślizg, zmiana ceny, pula bez płynności) → trasa zapasowa (LI.FI). Inne trasy — bez zmian.
+   */
+  private async checked(chain: string, account: PrivateKeyAccount, plan: SwapPlan): Promise<SwapPlan> {
+    if (!plan.direct) return plan;
+    try {
+      await this.clients.public(chain).call({ account: account.address, to: plan.to, data: plan.data, value: plan.value });
+      logger.info({ chain, via: plan.via }, 'EVM: wymiana wprost');
+      return plan;
+    } catch (err) {
+      if (isRpcRateLimit(err)) throw err; // limit węzła — ponowi całość `limited()`
+      logger.warn({ chain, via: plan.via, err: errorMessage(err).slice(0, 200) }, 'EVM: symulacja wymiany wprost odrzucona — trasa zapasowa');
+      if (!plan.fallback) throw err;
+      return plan.fallback();
+    }
   }
 
   async reconcile(ctx: ExecContext, order: Order): Promise<Fill | null> {

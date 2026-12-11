@@ -112,6 +112,8 @@ export const riskSchema = z.object({
   maxDeployedPctOfEquity: pct(100),
   maxSessionLossUsd: z.number().min(0),
   maxSessionLossPct: pct(100),
+  tokenDropPausePct: pct(95).default(30),
+  tokenDropWindowMin: z.number().int().min(5).max(1440).default(60),
   maxCostsUsd: z.number().min(0),
   maxTradesPerSession: z.number().int().min(1).max(100_000),
   maxTradesPerHour: z.number().int().min(1).max(10_000),
@@ -178,6 +180,8 @@ export const evmChainSchema = z.object({
 export const evmSchema = z
   .object({
     lifiBaseUrl: z.string().url(),
+    /** BNB Chain: kupno i sprzedaż wprost przez pule PancakeSwap V2/V3, LI.FI tylko gdy lepszy albo brak puli */
+    directDex: z.boolean(),
     chains: z.array(evmChainSchema).max(30),
   })
   .refine((v) => new Set(v.chains.map((c) => c.key)).size === v.chains.length, { message: 'Klucze sieci muszą być unikalne', path: ['chains'] });
@@ -262,10 +266,12 @@ export const SECTION_SCHEMAS = {
 // Wartości domyślne zgodne z założeniami projektu (pkt 5). Nie są rekomendacją inwestycyjną.
 export const DEFAULT_SETTINGS: AppSettings = {
   trading: {
-    minTradeUsd: 0.2,
-    maxTradeUsd: 1.5,
+    // mniej i większe transakcje (11.12): stałe koszty (gaz, opłaty) poniżej ~1% kwoty — na BNB to transakcje rzędu $5+.
+    // XANAI: ~7900 transakcji po ~$0,20 (sesja 92), runda ~−8,8% (sesja 87), sam gaz ~$120
+    minTradeUsd: 5,
+    maxTradeUsd: 10,
     tradeSizing: 'random',
-    fixedTradeUsd: 0.5,
+    fixedTradeUsd: 5,
     minHoldSeconds: 60,
     maxHoldSeconds: 900,
     takeProfitPct: 15,
@@ -341,6 +347,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxDeployedPctOfEquity: 100,
     maxSessionLossUsd: 0.5,
     maxSessionLossPct: 40,
+    tokenDropPausePct: 30,
+    tokenDropWindowMin: 60,
     maxCostsUsd: 0.6,
     maxTradesPerSession: 60,
     maxTradesPerHour: 20,
@@ -383,6 +391,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   evm: {
     lifiBaseUrl: 'https://li.quest/v1',
+    directDex: true,
     chains: [
       {
         key: 'robinhood',

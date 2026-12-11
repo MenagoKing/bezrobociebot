@@ -341,6 +341,12 @@ export class MarketService {
   }
 
   /** Synchroniczny kurs waluty natywnej bieżącego tokena (ostatnia znana wartość). */
+  /** kurs waluty natywnej podanej sieci z pamięci (bez zapytania) — sesja BNB nie może być liczona po kursie SOL */
+  nativeUsdNow(chain: string): number {
+    if (this.snapshot && this.token?.chain === chain) return this.snapshot.solUsd;
+    return this.nativeUsdCache.get(chain) ?? this.chains.simulatedNativeUsd(chain);
+  }
+
   solUsdNow(): number {
     const chain = this.token?.chain ?? SOLANA;
     return this.snapshot?.solUsd ?? this.nativeUsdCache.get(chain) ?? this.chains.simulatedNativeUsd(chain);

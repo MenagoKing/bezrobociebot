@@ -6,19 +6,25 @@ import { Panel } from './ui.tsx';
 // Ustawienia → Callouty: co bot robi z pozycją FOMO po opublikowanym Thesis. Zapis od razu (PUT /api/callout/auto),
 // działa także w trakcie trwającej sesji calloutów — następny callout bierze już nową wartość.
 
-type HoldMode = 'sell' | 'timed' | 'hold';
+type HoldMode = 'sell' | 'timed' | 'hold' | 'managed';
 interface FomoCfg {
   holdMode?: HoldMode;
   holdSeconds?: number;
   sellOnPage?: boolean;
+  buyMinUsd?: number;
+  buyMaxUsd?: number;
 }
 interface AutoStatus {
   config: { enabled: boolean; platforms: { fomo: FomoCfg } };
 }
 
+/** Zalecane (11.12): zakup pod Thesis dokładnie za minimum widoczności FOMO ($10), a nie $12–15. */
+const RECOMMENDED: FomoCfg = { buyMinUsd: 10, buyMaxUsd: 10 };
+
 const OPTIONS: [HoldMode, string, string][] = [
   ['sell', 'Sprzedaj od razu', 'Pieniądze wracają od razu, ale FOMO oznacza thesis jako „Closed”, a feed GMGN go nie pokazuje.'],
   ['timed', 'Trzymaj przez określony czas', 'Pozycja zostaje na koncie przez podany czas (thesis widać na FOMO i w feedzie GMGN), potem bot ją sprzedaje.'],
+  ['managed', 'Trzymaj dłużej ze stop-lossem', 'Pozycja trzymana 20–40 min, kolejne Thesis dopisywane do niej, stop-loss i trailing. Ustawienia: Callout → FOMO pozycje.'],
   ['hold', 'Trzymaj zawsze', 'Pozycja zostaje na koncie na stałe — callout cały czas widoczny, ale kwota zakupu zostaje w tokenie.'],
 ];
 
@@ -47,6 +53,7 @@ export function CalloutHoldSettings() {
   if (!st) return <div className="muted">Wczytuję…</div>;
   const fomo = st.config.platforms.fomo;
   const mode = fomo.holdMode ?? 'timed';
+  const isRecommended = fomo.buyMinUsd === RECOMMENDED.buyMinUsd && fomo.buyMaxUsd === RECOMMENDED.buyMaxUsd;
   const current = fomo.holdSeconds ?? 15;
   const n = Math.round(Number(secs.replace(',', '.')));
   const secsOk = Number.isFinite(n) && n >= 5 && n <= 86400;
@@ -87,6 +94,20 @@ export function CalloutHoldSettings() {
             </span>
           </label>
         ))}
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            className="btn btn-sm"
+            disabled={isRecommended}
+            onClick={() => void save(RECOMMENDED, 'FOMO: zakup pod Thesis za $10')}
+          >
+            Ustaw zalecane
+          </button>
+          <span className="small muted">
+            {isRecommended
+              ? 'Zalecane ustawienia są włączone.'
+              : 'Zakup FOMO pod Thesis dokładnie za $10 (minimum widoczności), zamiast $12–15.'}
+          </span>
+        </div>
       </div>
     </Panel>
   );

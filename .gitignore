@@ -5,3 +5,7 @@ data/
 *.log
 # ciasteczka zalogowanych sesji (np. fomo.family) — nigdy do repozytorium
 server/fomo_cookies.json
+
+# stan synchronizacji z VPS i lokalne ustawienia Claude Code
+.claude/vps-sync/
+.claude/settings.local.json
