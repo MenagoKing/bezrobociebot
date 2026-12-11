@@ -55,7 +55,13 @@ export interface CalloutHoldOpts {
 /** Przygotowane środki pod zakup przez stronę platformy; `restore` oddaje niewydaną resztę. */
 export interface PlatformFunding {
   note: string;
-  restore: () => Promise<string>;
+  /** po próbie publikacji; `status` = wynik publikacji (brak = przerwana błędem) — dopisek do komunikatu */
+  restore: (status?: string) => Promise<string>;
+  /**
+   * Bot kupił już pozycję sam (pump.fun na tokenie z BNB: z portfela BNB konta, PancakeSwap) — strona ma na nią
+   * poczekać, a nie kupować drugi raz (za SOL).
+   */
+  prefunded?: boolean;
 }
 
 /** Jak długo ponawiać zakup przy chwilowej blokadzie (saldo w trakcie odświeżania) i czekać na jego wykonanie. */

@@ -7,7 +7,7 @@ import { AdvancedStats } from './AdvancedStats.tsx';
 import { SystemConnections, SystemMonitoring } from './System.tsx';
 import type { WalletTier } from '../../../shared/types.ts';
 import { CalloutHoldSettings } from '../components/CalloutHoldSettings.tsx';
-import { FomoMasterSettings } from '../components/FomoMasterSettings.tsx';
+import { FomoMasterBnbSettings, FomoMasterSettings } from '../components/FomoMasterSettings.tsx';
 import { PremiumRiskSettings, PremiumStrategySettings, RiskSettings, StrategySettings } from './TradingConfig.tsx';
 
 /** Ikony liniowe (24×24, kolor z currentColor) — spójne z resztą panelu, bez emotek. */
@@ -113,11 +113,12 @@ const SECTIONS: Section[] = [
       </SvgIcon>
     ),
     title: 'Callouty',
-    desc: 'Pozycje FOMO, portfel główny',
+    desc: 'Pozycje FOMO, portfele główne (Solana, BNB)',
     render: () => (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         <CalloutHoldSettings />
         <FomoMasterSettings />
+        <FomoMasterBnbSettings />
       </div>
     ),
   },

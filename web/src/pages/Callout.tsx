@@ -20,6 +20,7 @@ const CA_KEY = 'soldesk.callout.ca';
 const MANUAL_TIER_KEY = 'soldesk.callout.manualTier';
 const POOL_CHAIN_KEY = 'soldesk.callout.poolChain';
 const GROUPS_KEY = 'soldesk.callout.collapsedGroups';
+const BAL_SORT_KEY = 'soldesk.callout.balSort';
 
 /** Zakładki strony Callout (wybór zapamiętany w przeglądarce). */
 type CalloutTab = 'auto' | 'fomo' | 'manual' | 'templates';
@@ -68,11 +69,11 @@ const CALLOUT_CSS = `
 .co-ca-row { display: flex; gap: 8px; }
 .co-tier-pick { display: inline-flex; align-items: center; gap: 8px; }
 .co-pool-chain { padding: 3px 9px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.co-pool-chain.warn { border-color: rgba(255, 194, 74, 0.6); color: #ffd98f; }
+.co-pool-chain.warn { border-color: rgba(245, 166, 35, 0.6); color: var(--amber); }
 /* wybór konta: nazwa profilu, poziom, status, szukanie */
 .acp { position: relative; flex: 1 1 auto; min-width: 0; }
 .acp-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 5px 12px 5px 7px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--bg-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.12s, box-shadow 0.12s; }
-.acp-btn:hover:not(:disabled) { border-color: #4a4a52; }
+.acp-btn:hover:not(:disabled) { border-color: #cfcfcb; }
 .acp.open .acp-btn { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18); }
 .acp-btn:disabled { cursor: not-allowed; opacity: 0.6; padding-left: 12px; }
 .acp-chev { margin-left: auto; flex: none; color: var(--accent); transition: transform 0.15s; }
@@ -87,11 +88,11 @@ const CALLOUT_CSS = `
 .acp-tag { flex: none; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.3px; background: rgba(var(--accent-rgb), 0.15); color: var(--accent-text); }
 .acp-tag.pos { background: var(--green-bg); color: var(--green); }
 .acp-notes { flex: none; margin-left: auto; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-.acp-menu { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 60; display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel-2); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55); overflow: hidden; }
+.acp-menu { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 60; display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel-2); box-shadow: 0 18px 44px rgba(14, 14, 16, 0.12); overflow: hidden; }
 .acp-search { margin: 8px; width: auto !important; }
 .acp-list { max-height: 340px; overflow-y: auto; padding: 4px; }
 .acp-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.acp-item:hover { background: rgba(255, 255, 255, 0.05); }
+.acp-item:hover { background: var(--panel-2); }
 .acp-item.on { background: rgba(var(--accent-rgb), 0.12); }
 .acp-empty { padding: 14px; text-align: center; color: var(--muted); font-size: 13px; }
 .co-ca-row input { flex: 1; min-width: 0; }
@@ -106,15 +107,15 @@ const CALLOUT_CSS = `
 .co-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .co-tab { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); color: var(--muted); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.12s, background 0.12s, color 0.12s; }
 .co-tab b { font-size: 15px; color: var(--text); }
-.co-tab:hover { border-color: #4a4a52; }
+.co-tab:hover { border-color: #cfcfcb; }
 .co-tab.on { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.08); box-shadow: 0 0 0 1px var(--accent) inset; }
 .co-tab-meta { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; }
 .co-state { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .co-state.on { color: var(--green); }
-.co-state.wait { color: #ffd98f; }
+.co-state.wait { color: var(--amber); }
 .co-state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
 .co-state.on .co-state-dot, .co-state-dot.on { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
-.co-state.wait .co-state-dot { background: #ffc24a; }
+.co-state.wait .co-state-dot { background: #f5a623; }
 .link-btn { padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 @media (max-width: 900px) { .co-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
@@ -135,7 +136,7 @@ const CALLOUT_CSS = `
 .co-auto-plat .co-auto-range { width: auto; max-width: 220px; }
 .co-auto-plat .co-auto-range input { width: 52px; flex: none; }
 .co-auto-tiers { align-self: flex-start; }
-.co-auto-warn { color: #ffd98f; }
+.co-auto-warn { color: var(--amber); }
 .co-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .co-rate { width: 76px; }
 .co-log { position: relative; }
@@ -149,7 +150,7 @@ const CALLOUT_CSS = `
 .co-log-row { display: grid; grid-template-columns: 70px 18px minmax(80px, 140px) minmax(0, 1fr); align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; }
 .co-log-row:first-child { border-top: 0; }
 .co-log-row.ok .co-log-msg { color: var(--green); }
-.co-log-row.warn .co-log-msg { color: #ffd98f; }
+.co-log-row.warn .co-log-msg { color: var(--amber); }
 .co-log-acc { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .co-log-msg { min-width: 0; }
 @media (max-width: 1100px) { .co-auto { grid-template-columns: minmax(0, 1fr); } .co-auto-plats { grid-template-columns: minmax(0, 1fr); } }
@@ -190,7 +191,7 @@ const CALLOUT_CSS = `
 /* szablony i losowanie */
 .co-tpl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
 .co-tpl-toggle { display: inline-flex; align-items: center; padding: 5px 12px 5px 6px; border: 1px solid var(--line-2); border-radius: 20px; background: var(--panel-2); font-size: 13px; font-weight: 600; color: var(--muted); transition: border-color 0.12s, color 0.12s; }
-.co-tpl-toggle:hover { border-color: #4a4a52; color: var(--text); }
+.co-tpl-toggle:hover { border-color: #cfcfcb; color: var(--text); }
 .co-tpl-toggle:has(input:checked) { border-color: rgba(var(--accent-rgb), 0.5); color: var(--accent-text); }
 .big-ui .co-tpl-toggle .toggle .track { width: 34px; height: 19px; }
 .big-ui .co-tpl-toggle .toggle .track::after { width: 15px; height: 15px; }
@@ -241,7 +242,7 @@ const CALLOUT_CSS = `
 .co-w-group { border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg-2); overflow: hidden; }
 .co-w-ghead { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; }
 .co-w-group.closed .co-w-ghead { border-bottom: 0; }
-.co-w-ghead:hover { background: rgba(255, 255, 255, 0.05); }
+.co-w-ghead:hover { background: var(--panel-2); }
 .co-w-gname { font-size: 15px; font-weight: 700; margin-right: 4px; }
 .co-w-gpill { padding: 2px 9px; border-radius: 999px; background: rgba(127, 139, 156, 0.13); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .co-w-gpill.on { background: rgba(25, 195, 125, 0.12); color: var(--green); }
@@ -249,7 +250,7 @@ const CALLOUT_CSS = `
 .co-w-group.closed .co-w-chev { transform: rotate(-90deg); }
 .co-w-row { display: grid; grid-template-columns: 22px minmax(150px, 1fr) 250px 110px 170px; grid-template-areas: 'av who state bal act'; align-items: center; gap: 6px 14px; padding: 9px 16px; }
 .co-w-row + .co-w-row { border-top: 1px solid rgba(127, 139, 156, 0.1); }
-.co-w-row:hover { background: rgba(255, 255, 255, 0.025); }
+.co-w-row:hover { background: var(--bg-2); }
 .co-w-row.off { opacity: 0.6; }
 .co-w-av { grid-area: av; display: grid; place-items: center; }
 .co-w-noplat { width: 20px; height: 20px; display: grid; place-items: center; border: 1px dashed var(--line-2); border-radius: 6px; color: var(--faint); font-size: 11px; }
@@ -2126,6 +2127,27 @@ function WalletsPanel({
       return new Set();
     }
   });
+  // sortowanie kont w sekcji platformy po saldzie (strzałka w nagłówku): brak → malejąco → rosnąco → brak (zapamiętane)
+  const [balSort, setBalSort] = useState<Record<string, 'desc' | 'asc'>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(BAL_SORT_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const cycleBalSort = (id: string) => {
+    const cur = balSort[id];
+    const next = { ...balSort };
+    if (!cur) next[id] = 'desc';
+    else if (cur === 'desc') next[id] = 'asc';
+    else delete next[id];
+    setBalSort(next);
+    try {
+      localStorage.setItem(BAL_SORT_KEY, JSON.stringify(next));
+    } catch {
+      // bez zapisu — sortowanie działa do odświeżenia strony
+    }
+  };
   const toggleGroup = (id: string) => {
     const next = new Set(collapsed);
     if (next.has(id)) next.delete(id);
@@ -2161,12 +2183,21 @@ function WalletsPanel({
     return [...bySymbol].map(([sym, v]) => fmtSol(v, false, sym)).join(' · ') || '—';
   })();
   const GROUP_ORDER: (PlatformId | 'none')[] = ['fomo', 'gmgn', 'pumpfun', 'none'];
-  const groups = GROUP_ORDER.map((id) => ({
-    id,
-    rows: visible
-      .filter((r) => (platformOf(sources, r.address) ?? 'none') === id)
-      .sort((a, b) => Number(profileLogged(b)) - Number(profileLogged(a)) || a.name.localeCompare(b.name, 'pl')),
-  })).filter((g) => g.rows.length > 0);
+  // saldo konta w USD jak w kolumnie salda: natywne + cash FOMO, po wszystkich portfelach profilu
+  const rowUsd = (r: (typeof visible)[number]) => r.wallets.reduce((sum, w) => sum + (w.usd ?? 0) + (cashOf(w.address) ?? 0), 0);
+  const groups = GROUP_ORDER.map((id) => {
+    const dir = balSort[id];
+    return {
+      id,
+      rows: visible
+        .filter((r) => (platformOf(sources, r.address) ?? 'none') === id)
+        .sort((a, b) =>
+          dir
+            ? (dir === 'desc' ? rowUsd(b) - rowUsd(a) : rowUsd(a) - rowUsd(b)) || a.name.localeCompare(b.name, 'pl')
+            : Number(profileLogged(b)) - Number(profileLogged(a)) || a.name.localeCompare(b.name, 'pl'),
+        ),
+    };
+  }).filter((g) => g.rows.length > 0);
 
   const loginBadge = (addr: string) => {
     const entry = loginMap.get(addr);
@@ -2345,6 +2376,7 @@ function WalletsPanel({
               const logged = g.rows.filter(profileLogged).length;
               return (
               <div key={g.id} className={`co-w-group${open ? '' : ' closed'}`}>
+                <div style={{ position: 'relative' }}>
                 <button className="co-w-ghead" onClick={() => toggleGroup(g.id)} aria-expanded={open} title={open ? 'Zwiń sekcję' : 'Rozwiń sekcję'}>
                   {g.id !== 'none' ? <SourceIcon id={g.id} size={22} /> : <span className="co-w-noplat">?</span>}
                   <span className="co-w-gname">{g.id === 'none' ? 'Bez platformy' : PLATFORM_LABEL[g.id]}</span>
@@ -2360,6 +2392,25 @@ function WalletsPanel({
                     <path d="M3.5 5.25 7 8.75l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </button>
+                {(() => {
+                  const dir = balSort[g.id];
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => cycleBalSort(g.id)}
+                      title={dir === 'desc' ? 'Saldo: od największego — kliknij: od najmniejszego' : dir === 'asc' ? 'Saldo: od najmniejszego — kliknij: bez sortowania' : 'Sortuj po saldzie (od największego)'}
+                      aria-label="Sortuj konta po saldzie"
+                      style={{ position: 'absolute', right: 44, top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 6px', border: 0, borderRadius: 6, background: 'transparent', cursor: 'pointer', color: dir ? 'var(--ink)' : 'var(--muted)', fontSize: 12, fontWeight: 600 }}
+                    >
+                      saldo
+                      <svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true">
+                        <path d="M5 1 2 4.5h6z" fill="currentColor" opacity={dir === 'asc' ? 1 : 0.3} />
+                        <path d="M5 11 2 7.5h6z" fill="currentColor" opacity={dir === 'desc' ? 1 : 0.3} />
+                      </svg>
+                    </button>
+                  );
+                })()}
+                </div>
                 {open && g.rows.map((r) => {
                   const platform = platformOf(sources, r.address);
                   const site = platform && platform !== 'pumpfun' ? SITES.find((x) => x.id === platform)! : null;

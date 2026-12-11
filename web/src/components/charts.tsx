@@ -13,22 +13,22 @@ import { ApiError, api } from '../api.ts';
 import type { Candle, EquityPoint } from '../../../shared/types.ts';
 import { fmtPrice } from '../format.ts';
 
-const UP = '#19c37d';
-const DOWN = '#f0454f';
+const UP = '#3fcf4f';
+const DOWN = '#0e0e10';
 
 function baseOptions() {
   return {
     autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: 'transparent' },
-      textColor: '#7f8b9c',
-      fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+      textColor: '#8a8a8e',
+      fontFamily: "'Inter Tight', Inter, system-ui, sans-serif",
       fontSize: 11,
-      panes: { separatorColor: '#1d2531' },
+      panes: { separatorColor: '#ececea' },
     },
-    grid: { vertLines: { color: 'rgba(29,37,49,0.6)' }, horzLines: { color: 'rgba(29,37,49,0.6)' } },
-    rightPriceScale: { borderColor: '#1d2531' },
-    timeScale: { borderColor: '#1d2531', timeVisible: true, secondsVisible: false },
+    grid: { vertLines: { color: 'rgba(14,14,16,0.05)' }, horzLines: { color: 'rgba(14,14,16,0.05)' } },
+    rightPriceScale: { borderColor: '#ececea' },
+    timeScale: { borderColor: '#ececea', timeVisible: true, secondsVisible: false },
     crosshair: { mode: 0 },
   };
 }
@@ -71,7 +71,7 @@ export function CandleChart({ candles, height = 400, seconds = false }: { candle
     const v = volume.current;
     if (!p || !v) return;
     const toBar = (c: Candle) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close });
-    const toVol = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? 'rgba(25,195,125,0.45)' : 'rgba(240,69,79,0.45)' });
+    const toVol = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.volume, color: c.close >= c.open ? 'rgba(63,207,79,0.45)' : 'rgba(14,14,16,0.25)' });
     const first = candles[0]?.time ?? 0;
     const prev = shown.current;
     const incremental = prev.count > 0 && first === prev.first && candles.length - prev.count <= 1 && candles.length >= prev.count;
@@ -215,11 +215,11 @@ export function EquityChart({ points, height = 240 }: { points: EquityPoint[]; h
 
   useEffect(() => {
     if (!box.current) return;
-    const c = createChart(box.current, { ...baseOptions(), timeScale: { borderColor: '#1d2531', timeVisible: true, secondsVisible: true } });
+    const c = createChart(box.current, { ...baseOptions(), timeScale: { borderColor: '#ececea', timeVisible: true, secondsVisible: true } });
     series.current = c.addSeries(AreaSeries, {
-      lineColor: '#d6b25e',
-      topColor: 'rgba(139,108,255,0.35)',
-      bottomColor: 'rgba(139,108,255,0.02)',
+      lineColor: '#0e0e10',
+      topColor: 'rgba(92,230,92,0.35)',
+      bottomColor: 'rgba(92,230,92,0.02)',
       lineWidth: 2,
       priceFormat: { type: 'custom', formatter: (p: number) => `$${p.toFixed(p < 10 ? 4 : 2)}`, minMove: 0.0001 },
     });

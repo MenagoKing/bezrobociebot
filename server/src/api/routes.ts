@@ -20,6 +20,7 @@ import { registerGmgnCalloutRoutes } from '../services/gmgmCalloutBot.ts';
 import { registerFomoCalloutRoutes } from '../services/fomoCalloutBot.ts';
 import { registerFomoUsdcRoutes } from '../services/fomoUsdc.ts';
 import { registerFomoMasterRoutes } from '../services/fomoMaster.ts';
+import { registerFomoMasterBnbRoutes } from '../services/fomoMasterBnb.ts';
 import { registerBnbUsdcRoutes } from '../services/bnbUsdc.ts';
 import { manualCalloutRule, registerCalloutAutoRoutes } from '../services/calloutAuto.ts';
 import { isEvmAddress } from '../market/provider.ts';
@@ -361,6 +362,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   registerFomoCalloutRoutes(app, ctx.fomoCallout, calloutHold, calloutRule('fomo'), (walletId, buyUsd) => ctx.fomoUsdc.fundBuy(walletId, buyUsd));
   registerFomoUsdcRoutes(app, ctx.fomoUsdc);
   registerFomoMasterRoutes(app, ctx.fomoMaster);
+  registerFomoMasterBnbRoutes(app, ctx.fomoMasterBnb);
   registerBnbUsdcRoutes(app, ctx.bnbUsdc);
   // zakładka Overview — pełne salda portfeli (odczyt w tle; POST uruchamia go od razu)
   app.get('/api/overview', async () => ctx.overview.status());

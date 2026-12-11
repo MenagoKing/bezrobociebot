@@ -204,7 +204,8 @@ export interface AutoDriver {
   /** sieć sesji (solana, bsc, base, ethereum…) obsługiwana przez platformę */
   supports(chain: string): boolean;
   loggedIn(addresses: string[]): Promise<Set<string>>;
-  publish(address: string, target: AutoTarget, text: string, cfg: AutoConfig): Promise<CalloutOpenResult>;
+  /** `opts.prefunded` — bot kupił już pozycję pod ten callout (strona ma jej nie dokupywać) */
+  publish(address: string, target: AutoTarget, text: string, cfg: AutoConfig, opts?: { prefunded?: boolean }): Promise<CalloutOpenResult>;
   /** minimalna wartość pozycji (USD), z jaką platforma pozwala opublikować callout (pump.fun: $1); brak = dowolna pozycja */
   minPositionUsd?(cfg: AutoConfig): number;
   /** kwota zakupu pod callout, gdy pozycji brak albo jest poniżej minimum (z zapasem na opłaty i poślizg) */
@@ -227,7 +228,12 @@ export interface AutoDriver {
    * Gdy pozycję kupi strona platformy (FOMO za USDC): przygotowanie środków przed publikacją (SOL → USDC) i zwrot
    * niewydanej reszty po niej (USDC → SOL) — na koncie zostaje SOL do handlu bota.
    */
-  fundPlatformBuy?: (walletId: number, target: AutoTarget, cfg: AutoConfig) => Promise<PlatformFunding | null>;
+  fundPlatformBuy?: (walletId: number, target: AutoTarget, cfg: AutoConfig, heldRaw: bigint | null) => Promise<PlatformFunding | null>;
+  /**
+   * `fundPlatformBuy` także, gdy konto ma już trochę tokena (`heldRaw` > 0) — pump.fun z BNB: resztka bywa poniżej progu
+   * strony, a wtedy strona dokupiłaby za SOL; zakup bota i tak wraca na BNB po calloucie
+   */
+  fundWhenHolding?: boolean;
   /**
    * Czy bot kupuje pozycję pod callout w tej sieci (brak = tak). false — pozycję kupuje strona platformy także w sesji
    * (pump.fun dla tokenów z BNB: płaci z konta, wymiana międzyłańcuchowa; konta pump.fun nie handlują w sesji BNB).
@@ -792,14 +798,16 @@ export class CalloutAutoPublisher {
         // FOMO nie widzi tokenów leżących na portfelu (resztki po handlu) jako pozycji i i tak każe kupić — środki
         // przygotowujemy zawsze (fundBuy sam nic nie robi, gdy cash wystarcza); 10.12: Arnoldigoati z 7870 XANAI na
         // portfelu nie dostał USDC i FOMO odmówiło zakupu przy $1,79 cash
-        if (platformBuys && !skipFunding && driver.fundPlatformBuy && (platform === 'fomo' || !(before !== null && before > 0n))) {
-          funding = await driver.fundPlatformBuy(wallet.id, target, this.cfg).catch((err): PlatformFunding => ({ note: ` Nie przygotowałem środków na zakup: ${err instanceof Error ? err.message : String(err)}.`, restore: async () => '' }));
+        if (platformBuys && !skipFunding && driver.fundPlatformBuy && (platform === 'fomo' || driver.fundWhenHolding || !(before !== null && before > 0n))) {
+          funding = await driver.fundPlatformBuy(wallet.id, target, this.cfg, before).catch((err): PlatformFunding => ({ note: ` Nie przygotowałem środków na zakup: ${err instanceof Error ? err.message : String(err)}.`, restore: async () => '' }));
         }
-        let r = await this.publishFrom(platform, target, wallet, text, item, !platformBuys);
-        // niewydane USDC z przygotowania wraca na SOL po każdej próbie (auto nie dokańcza calloutów ręcznie)
+        let r = await this.publishFrom(platform, target, wallet, text, item, !platformBuys, !!funding?.prefunded);
+        // niewydane USDC z przygotowania wraca na SOL po każdej próbie (auto nie dokańcza calloutów ręcznie); pozycja
+        // kupiona przez bota (pump.fun z BNB) — sprzedana od razu, gdy callout nie wyszedł (po `ready` sprzedaje
+        // sellAfterCallout, czekając na przyrost salda jak po zakupie strony)
         if (funding) {
-          const back = await funding.restore();
-          r = { ...r, message: `${r.message}${funding.note}${back}` };
+          const back = await funding.restore(r.status);
+          r = { ...r, message: `${r.message}${funding.note}${back}`, ...(funding.prefunded ? { bought: true } : {}) };
           funding = null;
         }
         this.trackBuy(r, target);
@@ -962,6 +970,7 @@ export class CalloutAutoPublisher {
     text: string,
     item: (account: string | null, status: AutoHistoryItem['status'], message: string) => AutoHistoryItem,
     requirePosition = true,
+    prefunded = false,
   ): Promise<AutoHistoryItem> {
     await this.sleep(PUBLISH_DELAY_MIN_MS + this.rand() * (PUBLISH_DELAY_MAX_MS - PUBLISH_DELAY_MIN_MS));
     // ten sam token = ten sam cel: start sesji na TYM SAMYM tokenie (wklejony CA → sesja) nie przerywa publikacji
@@ -977,7 +986,7 @@ export class CalloutAutoPublisher {
     // FOMO ze sprzedażą na stronie: zakup + Thesis + sprzedaż (do ~1,5 min więcej) — ten sam dłuższy limit
     const longer = (platform === 'pumpfun' && target.chain !== 'solana') || (platform === 'fomo' && this.cfg.platforms.fomo.sellOnPage);
     const limit = this.d.publishTimeoutMs ?? (longer ? PUMP_EVM_PUBLISH_TIMEOUT_MS : PUBLISH_TIMEOUT_MS);
-    const r = await withDeadline(this.d.drivers[platform].publish(wallet.address, target, text, this.cfg), limit, () => ({
+    const r = await withDeadline(this.d.drivers[platform].publish(wallet.address, target, text, this.cfg, prefunded ? { prefunded } : undefined), limit, () => ({
       status: 'partial' as const,
       message: `publikacja trwała ponad ${Math.round(limit / 1000)} s — przestałem czekać i odblokowałem sprzedaż z portfela`,
     }));

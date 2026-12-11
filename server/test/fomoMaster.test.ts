@@ -50,7 +50,7 @@ test('buildTx: odmawia, gdy instrukcja wymaga podpisu klucza, którego nie mamy'
   assert.throws(() => buildTx([payer], [{ programId: USDC_MINT, keys: [{ pubkey: other.address, signer: true, writable: false }], data: [] }], BLOCKHASH), /brak klucza/);
 });
 
-function fakeMaster(balances: Record<string, number>, required = 10.6) {
+function fakeMaster(balances: Record<string, number>, required = 10.6, lamports: Record<string, number> = {}) {
   const secrets = new Map<string, string>();
   const vault = Vault.forTests(crypto.randomBytes(32));
   const wallets = [kp(), kp(), kp()].map((k, i) => ({ id: i + 1, address: k.address, label: `konto${i + 1}`, kp: k }));
@@ -58,7 +58,8 @@ function fakeMaster(balances: Record<string, number>, required = 10.6) {
   const raw = (addr: string) => BigInt(Math.round((balances[addr] ?? 0) * 1e6));
   const rpc = {
     getTokenBalance: async (owner: string) => ({ raw: raw(owner), ui: 0, decimals: 6 }),
-    getBalanceLamports: async () => 1e9,
+    // domyślnie 0,005 SOL = dokładnie zapas konta (nic do zebrania); portfel główny 1 SOL
+    getBalanceLamports: async (owner: string) => lamports[owner] ?? (wallets.some((w) => w.address === owner) ? 5_000_000 : 1e9),
     getTokenAccounts: async (owner: string) => (raw(owner) > 0n ? [{ address: usdcAta(owner), programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', lamports: 2_039_280, amountRaw: raw(owner) }] : []),
     getLatestBlockhash: async () => ({ blockhash: BLOCKHASH, lastValidBlockHeight: 100 }),
     sendTransaction: async (b64: string) => {
@@ -76,40 +77,38 @@ function fakeMaster(balances: Record<string, number>, required = 10.6) {
     liveEnabled: true,
     fomoWallets: () => wallets.map(({ id, address, label }) => ({ id, address, label })),
     keypairFor: (id) => wallets.find((w) => w.id === id)!.kp,
+    solUsd: () => 0,
     requiredPerWalletUsd: () => required,
     pollMs: 1,
   });
-  return { m, wallets, sent, secrets };
+  return { m, wallets, sent, secrets, lamports };
 }
 
-test('portfel główny: znacznik za małej sumy i równy podział', async () => {
+test('portfel główny Solana: znacznik za małej sumy i równy podział USDC', async () => {
   const f = fakeMaster({});
   const { address } = f.m.generate();
   assert.ok(f.secrets.get(MASTER_SECRET) && !f.secrets.get(MASTER_SECRET)!.includes(address), 'klucz zapisany zaszyfrowany');
   assert.throws(() => f.m.generate(), /już istnieje/);
 
-  // 3 konta po $5, master $0 = $15 → $5 na konto, potrzeba $10,60 → brakuje $16,80
-  const st0 = await (async () => {
-    const b: Record<string, number> = {};
-    const x = fakeMaster(b);
-    x.m.generate();
-    for (const w of x.wallets) b[w.address] = 5;
-    return x.m.status();
-  })();
-  assert.equal(st0.wallets.length, 3);
+  // 3 konta po $5, master $0, kurs SOL nieznany = $15 → $5 na konto, potrzeba $10,60
+  const b: Record<string, number> = {};
+  const x = fakeMaster(b);
+  x.m.generate();
+  for (const w of x.wallets) b[w.address] = 5;
+  const st0 = await x.m.status();
+  assert.equal(st0.chain, 'sol');
   assert.ok(Math.abs(st0.totalUsdc - 15) < 1e-9);
-  assert.ok(Math.abs(st0.perWalletUsdc - 5) < 1e-9);
+  assert.ok(Math.abs(st0.perWalletUsd - 5) < 1e-9);
   assert.equal(st0.short, true);
-  assert.ok(Math.abs(st0.shortfallUsdc - (10.6 * 3 - 15)) < 1e-9);
+  assert.ok(Math.abs(st0.shortfallUsd - (10.6 * 3 - 15)) < 1e-9);
 
-  // wystarczy: 3 × $12
   const b2: Record<string, number> = {};
   const ok = fakeMaster(b2);
   ok.m.generate();
   for (const w of ok.wallets) b2[w.address] = 12;
   assert.equal((await ok.m.status()).short, false);
 
-  // rozdział: master $31 → po $10,333333 na 3 konta, 3 przelewy
+  // rozdział: master $31 i 1 SOL → po $10,333333 i SOL na 3 konta, 3 transakcje
   const b3: Record<string, number> = {};
   const d = fakeMaster(b3);
   const ma = d.m.generate().address;
@@ -118,15 +117,24 @@ test('portfel główny: znacznik za małej sumy i równy podział', async () => 
   assert.equal(r.done.length, 3);
   assert.equal(d.sent.length, 3);
   assert.ok(Math.abs(r.done[0]!.usdc - 10.333333) < 1e-6);
+  assert.ok(r.done[0]!.native > 0.3 && r.done[0]!.native < 0.34, 'SOL po równo (minus opłaty i zapas)');
+});
 
-  // zbieranie: tylko konta z USDC, każde jednym przelewem
+test('portfel główny Solana: zbieranie USDC i SOL ponad zapas, jedna transakcja na konto', async () => {
   const b4: Record<string, number> = {};
   const c = fakeMaster(b4);
   c.m.generate();
-  b4[c.wallets[0]!.address] = 4;
-  b4[c.wallets[2]!.address] = 7;
+  b4[c.wallets[0]!.address] = 4; // samo USDC
+  c.lamports[c.wallets[1]!.address] = 105_000_000; // samo SOL: 0,1 SOL ponad zapas
+  // konto 3: nic ponad zapas
   const col = await c.m.collect();
   assert.equal(col.done.length, 2);
   assert.equal(col.skipped.length, 1);
   assert.equal(c.sent.length, 2);
+  assert.equal(col.done[0]!.usdc, 4);
+  assert.ok(Math.abs(col.done[1]!.native - 0.1) < 1e-9);
+
+  // status z kursem: SOL ponad zapas liczy się do sumy
+  const st = await c.m.status();
+  assert.ok(st.totalNative > 0);
 });

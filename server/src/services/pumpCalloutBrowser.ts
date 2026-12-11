@@ -381,6 +381,8 @@ const UPDATE_SUBMIT_RE = /^(post|post update|update|publish|share|send|submit|op
 
 /** pump.fun pozwala opublikować callout tylko portfelowi, który ma co najmniej tyle (USD) danego tokena. */
 export const PUMP_MIN_POSITION_USD = 1;
+/** jak długo strona czeka, aż pump.fun zobaczy pozycję kupioną przez bota z portfela BNB konta */
+export const PUMP_PREFUNDED_WAIT_MS = 60_000;
 /** Górny limit jednego zakupu z panelu — zabezpieczenie przed pomyłką w kwocie. */
 export const PUMP_MAX_BUY_USD = 100;
 
@@ -1060,6 +1062,11 @@ export interface PumpOpenArgs {
   evm?: boolean;
   /** kwota zakupu (USD), gdy portfel ma mniej niż $1 tego tokena */
   buyUsd?: number;
+  /**
+   * token z BNB: pozycję kupił już bot z portfela BNB konta — strona czeka, aż pump.fun ją zobaczy, i NIE kupuje
+   * drugi raz za SOL (gdy jej nie zobaczy: `no_position`)
+   */
+  prefunded?: boolean;
   /** zdjęcie do dołączenia; undefined = losuje `pickImage` z opcji, null = bez zdjęcia */
   imagePath?: string | null;
 }
@@ -1632,6 +1639,32 @@ export class PumpCalloutBrowser {
       return m ? Number(m[1]!.replace(/,/g, '')) || 0 : 0;
     };
     if ((await heldUsd()) >= min) return { stop: null, bought: false };
+    // pozycję kupił bot z portfela BNB konta (PancakeSwap) — pump.fun pokazuje ją z opóźnieniem; czekamy z przeładowaniem
+    // strony (dwa poprawne odczyty pełnej strony z rzędu) zamiast kupować drugi raz za SOL
+    if (args.prefunded) {
+      let okReads = 0;
+      let reloadedAt = Date.now();
+      for (const end = Date.now() + PUMP_PREFUNDED_WAIT_MS; Date.now() < end; ) {
+        await sleep(2000);
+        const text = String(await page.evaluate(() => (globalThis as any).document?.body?.innerText ?? '').catch(() => ''));
+        const ok = text.length > 800 && (!NEEDS.test(text) || (await heldUsd()) >= min);
+        okReads = ok ? okReads + 1 : 0;
+        if (okReads >= 2) return { stop: null, bought: false };
+        if (Date.now() - reloadedAt > 15_000) {
+          reloadedAt = Date.now();
+          await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
+          await sleep(3000);
+        }
+      }
+      const held = await heldUsd();
+      return {
+        stop: {
+          status: 'no_position',
+          message: `Bot kupił pozycję z portfela BNB konta, ale pump.fun dalej wymaga pozycji za ${usd(min)}+${held > 0 ? ` (widzi ${usd(held)})` : ''} — czekałem ${Math.round(PUMP_PREFUNDED_WAIT_MS / 1000)} s. Nie dokupuję za SOL.`,
+        },
+        bought: false,
+      };
+    }
     // zapas ponad próg: po opłatach i poślizgu wymiany międzyłańcuchowej pozycja wychodzi mniejsza (10.12: kupione
     // za $1,25 → pozycja $1,13 przy progu $1,25, callout zablokowany)
     const buyUsd = Math.round(Math.max(args.buyUsd ?? 0, min * 1.35) * 100) / 100;
@@ -1696,7 +1729,7 @@ export class PumpCalloutBrowser {
     let r = await this.publishCallout(page, args);
     // świeżo kupiona pozycja: okienko calloutu liczy posiadanie w chwili otwarcia, więc czekanie przy otwartym okienku
     // nie pomaga („przycisk Call nieaktywny, wymaga $1” mimo zakupu za $1.20). Zamykamy, przeładowujemy i próbujemy ponownie.
-    for (let attempt = 0; bought && attempt < 2 && r.status === 'partial' && /wymaga posiadania/.test(r.message); attempt++) {
+    for (let attempt = 0; (bought || !!args.prefunded) && attempt < 2 && r.status === 'partial' && /wymaga posiadania/.test(r.message); attempt++) {
       await page.keyboard.press('Escape').catch(() => undefined);
       await sleep(6000);
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);

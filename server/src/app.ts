@@ -28,10 +28,13 @@ import { EvmClients } from './evm/evmClients.ts';
 import { EvmExecutor } from './execution/evmExecutor.ts';
 import { FomoUsdcSwapper, USDC_MINT, FUND_BUFFER_PCT } from './services/fomoUsdc.ts';
 import { FomoMasterWallet, MASTER_SECRET } from './services/fomoMaster.ts';
+import { FomoMasterBnb, MASTER_BNB_SECRET } from './services/fomoMasterBnb.ts';
+import { encodeFunctionData, parseAbi } from 'viem';
+import { ERC20_ABI } from './evm/evmClients.ts';
 import { BNB_CHAIN, BSC_USDC, BnbUsdcSwapper } from './services/bnbUsdc.ts';
 import { OVERVIEW_META_KEY, OverviewService } from './services/overview.ts';
 import { CalloutImageStore } from './services/calloutImages.ts';
-import type { PlatformSeller } from './services/calloutPositionGuard.ts';
+import { sellPlatformBuy, type PlatformFunding, type PlatformSeller } from './services/calloutPositionGuard.ts';
 import { WSOL_MINT } from './market/provider.ts';
 import { CALLOUT_IMAGE_CHANCE } from '../../shared/calloutImages.ts';
 import type { TokenInfo } from '../../shared/types.ts';
@@ -248,6 +251,48 @@ export function createApp(opts: { dbFile?: string } = {}) {
     },
   };
 
+  // pump.fun na tokenie z BNB: pozycję pod callout kupuje bot z portfela BNB konta (PancakeSwap wprost, koszt ~0,5%),
+  // a nie strona pump.fun za SOL (wymiana międzyłańcuchowa: ~$1,65 SOL za pozycję wartą ~$1). Po calloucie bot sprzedaje
+  // ją z powrotem na BNB na ten sam portfel — pieniądze krążą w BNB zamiast schodzić z SOL konta na BNB (10.12: SOL
+  // −$126, BNB +$65). SOL płaci strona tylko, gdy na BNB jest za mało albo pump.fun kilka razy z rzędu nie zobaczył
+  // pozycji kupionej przez bota (wtedy przerwa na godzinę)
+  const PUMP_BNB_MIN_BUY_USD = 1.5; // próg pump.fun bywa $1,25 („Buy $1.25+ to add your callout”) — zapas na wycenę strony
+  const PUMP_BNB_MAX_MISSES = 3;
+  const PUMP_BNB_PAUSE_MS = 60 * 60_000;
+  let pumpBnbMisses = 0;
+  let pumpBnbPausedUntil = 0;
+  const pumpBnbBuyUsd = (buyUsd: number) => Math.max(buyUsd, PUMP_BNB_MIN_BUY_USD);
+  const pumpBnbActive = () => env.liveTradingEnabled && Date.now() >= pumpBnbPausedUntil;
+  const toWei = (native: number) => BigInt(Math.round(native * 1e9)) * 1_000_000_000n;
+  const pumpFundFromBnb = async (walletId: number, target: { chain: string; tokenAddress: string }, buyUsd: number, heldRaw: bigint | null): Promise<PlatformFunding | null> => {
+    // bez znanego salda tokena nie sprzedamy potem przyrostu — wtedy jak dotąd kupuje strona
+    if (chains.isSolana(target.chain) || heldRaw === null || !pumpBnbActive()) return null;
+    const twin = sellerWallet(walletId, target.chain);
+    if (!twin || twin.kind !== 'evm' || !chains.evmConfig(target.chain)?.enabled) return null;
+    const price = await market.getNativeUsd(target.chain);
+    if (!(price > 0)) return null;
+    const usd = pumpBnbBuyUsd(buyUsd);
+    const wei = toWei(usd / price);
+    if ((await evmLive.nativeBalanceWei(target.chain, twin.address)) < wei + toWei(chains.gasReserve(target.chain))) return null;
+    const { hash } = await evmLive.swapNativeToToken(twin.id, target.chain, target.tokenAddress, wei);
+    const { chain, tokenAddress } = target;
+    return {
+      prefunded: true,
+      note: ` Bot kupił pozycję pod callout za ok. ${usd.toFixed(2)} USD z portfela BNB konta (${hash.slice(0, 10)}…), bez SOL.`,
+      restore: async (status) => {
+        if (status === 'ready' || status === 'unconfirmed') pumpBnbMisses = 0;
+        else if (status === 'no_position' && ++pumpBnbMisses >= PUMP_BNB_MAX_MISSES) {
+          pumpBnbMisses = 0;
+          pumpBnbPausedUntil = Date.now() + PUMP_BNB_PAUSE_MS;
+          logger.warn({ minutes: PUMP_BNB_PAUSE_MS / 60_000 }, 'pump.fun: kilka razy nie zobaczył pozycji kupionej z BNB — przez godzinę kupuje strona za SOL');
+        }
+        // po `ready` sprzedaje sellAfterCallout; po każdym innym wyniku pozycja wraca na BNB od razu
+        if (status === 'ready') return '';
+        return ` Callout nie wyszedł — pozycja kupiona z BNB wraca na BNB.${await sellPlatformBuy(calloutSeller, walletId, tokenAddress, chain, heldRaw, true)}`;
+      },
+    };
+  };
+
   // auto-publikacja calloutów na serwerze (wcześniej tylko w otwartej karcie panelu) — services/calloutAuto.ts
   // „Cash” FOMO (USDC na portfelu Solany konta o tej samej nazwie) dla filtra rotacji — odczyt po kolei co 2 min
   const fomoCashUsd = new Map<number, number>();
@@ -356,22 +401,26 @@ export function createApp(opts: { dbFile?: string } = {}) {
         // 10.12 (321larp ×2 w 4 min): w sesji na BNB lista portfeli sesji zawierała też portfel SOLANY tego samego konta FOMO —
         // kolejka brała je jako dwa osobne konta; teraz zawsze tylko portfele w sieci tokena
         .filter((w) => w.enabled && (tradable ? tradable.has(w.id) : true) && w.kind === kind && sources[w.address.toLowerCase()] === platform)
-        // pump.fun na tokenie z BNB kupuje pozycję sam, płacąc SOL-em z konta (wymiana międzyłańcuchowa; zrzut 10.12:
-        // „Insufficient SOL”, BNB z portfela konta nie jest używane) — losujemy tylko konta z SOL na „kup za” + 10% + 0,01 SOL
+        // pump.fun na tokenie z BNB: tylko konta z portfelem BNB, który ma na gaz — tam trafia pozycja i stamtąd bot ją
+        // sprzedaje po calloucie. Bez portfela albo bez gazu sprzedaż się nie uda, a tokeny przeleżą spadek ceny
+        // (9–10.12 Xanai: ~118 tys. tokenów kupionych pod callouty, żaden nie sprzedany po calloucie)
         .filter((w) => {
           if (!pumpOnEvm) return true;
+          const twin = sellerWallet(w.id, target.chain);
+          if (!twin) return false;
+          const t = wallet.state.extra.find((e) => e.id === twin.id);
+          const gas = t?.nativeBalance ?? null;
+          const reserve = chains.gasReserve(target.chain);
+          if (gas !== null && gas < reserve) return false;
+          // pozycję kupuje bot z BNB tego portfela, gdy starczy na zakup i gaz (pumpFundFromBnb)…
+          const buyUsd = calloutAuto.getConfig().platforms.pumpfun.buyUsd;
+          const bnbUsd = t?.nativeUsd ?? 0;
+          if (pumpBnbActive() && gas !== null && bnbUsd > 0 && (gas - reserve) * bnbUsd >= pumpBnbBuyUsd(buyUsd) * 1.02) return true;
+          // …inaczej strona pump.fun za SOL z konta (wymiana międzyłańcuchowa) — SOL na „kup za” + 10% + 0,01 SOL
           const x = wallet.state.extra.find((e) => e.id === w.id);
           const price = x?.nativeUsd || wallet.state.solUsd;
           if (!x || x.nativeBalance === null || !(price > 0)) return false;
-          const need = calloutAuto.getConfig().platforms.pumpfun.buyUsd * 1.1 + 0.01 * price;
-          if (x.nativeBalance * price < need) return false;
-          // …i z portfelem BNB tego konta, który ma na gaz: tam trafia token kupiony przez pump.fun i stamtąd bot go
-          // sprzedaje po calloucie. Bez portfela albo bez gazu sprzedaż się nie uda, a tokeny przeleżą spadek ceny
-          // (9–10.12 Xanai: ~118 tys. tokenów kupionych pod callouty, żaden nie sprzedany po calloucie)
-          const twin = sellerWallet(w.id, target.chain);
-          if (!twin) return false;
-          const gas = wallet.state.extra.find((e) => e.id === twin.id)?.nativeBalance ?? null;
-          return gas === null || gas >= chains.gasReserve(target.chain);
+          return x.nativeBalance * price >= buyUsd * 1.1 + 0.01 * price;
         })
         // GMGN: bot kupuje pozycję pod callout sam, z salda natywnego portfela (brak „cash” jak przy FOMO) — losujemy
         // tylko konta, które mają na to saldo (górna granica zakresu + 10% + 0,01 natywnej waluty na opłaty); bez tego
@@ -451,8 +500,11 @@ export function createApp(opts: { dbFile?: string } = {}) {
         // portfelem Solany
         supports: (chain) => chain === 'solana' || chain === 'bsc',
         loggedIn: (addrs) => loggedInSet(pumpCallout.getAllStatuses(addrs)),
-        publish: (addr, s, text, cfg) =>
-          pumpCallout.open(addr, { text, tokenAddress: s.tokenAddress, isSolana: s.chain === 'solana', evm: s.chain !== 'solana', buyUsd: cfg.platforms.pumpfun.buyUsd }, null, { auto: true }),
+        publish: (addr, s, text, cfg, opts) =>
+          pumpCallout.open(addr, { text, tokenAddress: s.tokenAddress, isSolana: s.chain === 'solana', evm: s.chain !== 'solana', buyUsd: cfg.platforms.pumpfun.buyUsd, prefunded: !!opts?.prefunded }, null, { auto: true }),
+        // token z BNB: pozycję kupuje bot z portfela BNB konta (pumpFundFromBnb), strona tylko czeka, aż ją zobaczy
+        fundPlatformBuy: (walletId, target, cfg, heldRaw) => pumpFundFromBnb(walletId, target, cfg.platforms.pumpfun.buyUsd, heldRaw),
+        fundWhenHolding: true,
         botBuys: (chain) => chain === 'solana',
         // pump.fun publikuje tylko z portfela z co najmniej $1 tokena — bot kupuje pod callout od razu za kwotę z ustawień
         minPositionUsd: () => PUMP_MIN_POSITION_USD,
@@ -519,9 +571,60 @@ export function createApp(opts: { dbFile?: string } = {}) {
         .map((w) => ({ id: w.id, address: w.address, label: w.label || `Portfel #${w.id}` }));
     },
     keypairFor: (id) => account.getKeypair(id),
+    solUsd: () => wallet.state.solUsd,
     // tyle, ile fundBuy chce mieć w cash na jeden zakup pod Thesis (dolna kwota + zapas na opłaty FOMO)
     requiredPerWalletUsd: () => calloutAuto.getConfig().platforms.fomo.buyMinUsd * (1 + FUND_BUFFER_PCT / 100),
-    blocked: () => (calloutAuto.inFlight('fomo') > 0 ? 'trwa publikacja na FOMO (zakup za cash)' : null),
+    blocked: () => {
+      if (calloutAuto.inFlight('fomo') > 0) return 'trwa publikacja na FOMO (zakup za cash)';
+      const s = coordinator?.activeSession();
+      if (s && s.mode === 'live' && s.chain === 'solana' && s.status === 'running') return 'trwa sesja live na Solanie — portfele kont mogą handlować';
+      return null;
+    },
+  });
+  // to samo na BNB Chain: BNB z portfeli BNB kont FOMO (źródło mostu BNB → cash i gazu przy sprzedaży spod calloutów)
+  const BNB_WALLET_KEEP_WEI = 1_000_000_000_000_000n; // 0,001 BNB — jak przy moście w fomoUsdc
+  const bnbKeepWei = () => {
+    const reserve = BigInt(Math.round(chains.gasReserve(BNB_CHAIN) * 1e6)) * 1_000_000_000_000n;
+    return reserve > BNB_WALLET_KEEP_WEI ? reserve : BNB_WALLET_KEEP_WEI;
+  };
+  const fomoMasterBnb = new FomoMasterBnb({
+    vault,
+    getSecret: (name) => (name === MASTER_BNB_SECRET ? repo.getSecret(name) : null),
+    setSecret: (name, ct) => repo.setSecret(name, ct),
+    liveEnabled: env.liveTradingEnabled,
+    fomoWallets: () => {
+      const sources = repo.listWalletMeta().sources;
+      return repo
+        .listTradingWallets()
+        .filter((w) => w.enabled && w.kind === 'evm' && sources[w.address.toLowerCase()] === 'fomo')
+        .map((w) => ({ id: w.id, address: w.address, label: w.label || `Portfel #${w.id}` }));
+    },
+    accountFor: (id) => account.getEvmAccount(id),
+    balanceWei: (address) => evmLive.nativeBalanceWei(BNB_CHAIN, address),
+    gasPriceWei: () => evmClients.public(BNB_CHAIN).getGasPrice(),
+    sendNative: async (from, to, wei) =>
+      (await evmLive.sendTx(BNB_CHAIN, from, { to: to as `0x${string}`, data: '0x', value: wei, gas: 21_000n })).transactionHash,
+    usdcWei: (address) =>
+      evmClients.public(BNB_CHAIN).readContract({ address: BSC_USDC as `0x${string}`, abi: ERC20_ABI, functionName: 'balanceOf', args: [address as `0x${string}`] }) as Promise<bigint>,
+    sendUsdc: async (from, to, wei) =>
+      (
+        await evmLive.sendTx(BNB_CHAIN, from, {
+          to: BSC_USDC as `0x${string}`,
+          data: encodeFunctionData({ abi: parseAbi(['function transfer(address to, uint256 amount) returns (bool)']), functionName: 'transfer', args: [to as `0x${string}`, wei] }),
+          value: 0n,
+        })
+      ).transactionHash,
+    bnbUsd: () => market.getNativeUsd(BNB_CHAIN),
+    keepOnWalletWei: bnbKeepWei,
+    // jak fomoFunded: przy pustym cash bot dosyła mostem (dolna kwota × 1,06 × 1,08, najmniej $3) i zostawia zapas na gaz
+    requiredPerWalletUsd: () => Math.max(calloutAuto.getConfig().platforms.fomo.buyMinUsd * (1 + FUND_BUFFER_PCT / 100) * 1.08, 3),
+    blocked: () => {
+      if (!chains.evmConfig(BNB_CHAIN)?.enabled) return 'sieć BNB Smart Chain jest wyłączona w ustawieniach';
+      if (calloutAuto.inFlight('fomo') > 0) return 'trwa publikacja na FOMO (może dosyłać cash z BNB)';
+      const s = coordinator?.activeSession();
+      if (s && s.mode === 'live' && s.chain === BNB_CHAIN && s.status === 'running') return 'trwa sesja live na BNB — portfele kont mogą handlować';
+      return null;
+    },
   });
 
   // zakładka Overview: pełne salda wszystkich portfeli (monety, cash, pozycje, pozostałości) z łańcucha
@@ -594,7 +697,7 @@ export function createApp(opts: { dbFile?: string } = {}) {
     void sweepCalloutTokens(session.id, session.tokenAddress, session.chain);
   });
 
-  return { holders, evmLive, overview, env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup, pumpCallout, gmgnCallout, fomoCallout, fomoUsdc, bnbUsdc, fomoCash, fomoMaster, calloutAuto, fomoBook, calloutImages, calloutSeller };
+  return { holders, evmLive, overview, env, db, repo, bus, errors, settings, vault, account, rpc, chains, evmClients, market, stats, queue, risk, wallet, engine, coordinator, health, backup, pumpCallout, gmgnCallout, fomoCallout, fomoUsdc, bnbUsdc, fomoCash, fomoMaster, fomoMasterBnb, calloutAuto, fomoBook, calloutImages, calloutSeller };
 }
 
 export type AppContext = ReturnType<typeof createApp>;

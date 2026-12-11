@@ -916,3 +916,58 @@ test('FOMO „timed” bez sprzedaży na stronie (przełącznik wyłączony) →
   assert.deepEqual(pageCalls, []);
   assert.deepEqual(chainSold, [1000n]);
 });
+
+test('pump.fun na tokenie z BNB: pozycja kupiona przez bota z BNB — strona jej nie dokupuje, po calloucie sprzedana, po nieudanym od razu', async () => {
+  let balance = 70n; // resztka sprzed calloutu zostaje
+  const sold: bigint[] = [];
+  const heldSeen: (bigint | null)[] = [];
+  const prefundedSeen: (boolean | undefined)[] = [];
+  const restored: (string | undefined)[] = [];
+  let status: 'ready' | 'no_position' = 'ready';
+  const ctx = setup(
+    {
+      activeSession: () => null,
+      resolveToken: async (input) => ({ address: input, chain: 'bsc', symbol: 'BNBT', name: 'BnbTok' }),
+      walletsFor: (p) => (p === 'pumpfun' ? [{ id: 5, address: 'P5', label: 'pump' }] : []),
+      platformSell: {
+        balanceRaw: async () => balance,
+        sell: async (_w, _t, chain, amount) => {
+          assert.equal(chain, 'bsc');
+          sold.push(amount);
+          balance -= amount;
+          return '0xSELLSELLSELL';
+        },
+      },
+    },
+    {
+      supports: (c) => c === 'solana' || c === 'bsc',
+      pageBuys: true,
+      botBuys: (c) => c === 'solana',
+      fundWhenHolding: true,
+      fundPlatformBuy: async (_id, _t, _cfg, heldRaw) => {
+        heldSeen.push(heldRaw);
+        balance += 500n; // zakup bota z portfela BNB
+        return { prefunded: true, note: ' [z BNB]', restore: async (s) => (restored.push(s), s === 'ready' ? '' : ' [sprzedane od razu]') };
+      },
+      publish: async (_a, _s, _t, _c, opts) => {
+        prefundedSeen.push(opts?.prefunded);
+        return { status, message: 'wynik' };
+      },
+    },
+  );
+  await ctx.auto.setToken('0x1111111111111111111111111111111111111111');
+
+  const r = await ctx.auto.publishOn('pumpfun', ctx.auto.target()!);
+  assert.equal(r.status, 'ready', r.message);
+  assert.deepEqual(heldSeen, [70n], 'saldo sprzed zakupu przekazane do przygotowania');
+  assert.deepEqual(prefundedSeen, [true], 'strona wie, że pozycję kupił bot');
+  assert.deepEqual(restored, ['ready']);
+  assert.deepEqual(sold, [500n], 'sprzedany zakup bota, resztka zostaje');
+  assert.equal(r.bought, true);
+  assert.match(r.message, /\[z BNB\].*Sprzedałem tokeny kupione pod callout/);
+
+  status = 'no_position';
+  const r2 = await ctx.auto.publishOn('pumpfun', ctx.auto.target()!);
+  assert.notEqual(r2.status, 'ready');
+  assert.deepEqual(restored, ['ready', 'no_position'], 'nieudana próba: przygotowanie dostaje wynik (sprzedaż od razu)');
+});

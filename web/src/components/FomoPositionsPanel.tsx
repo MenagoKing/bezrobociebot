@@ -131,7 +131,7 @@ export function FomoPositionsPanel() {
           </label>
         }
       >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+        <div className="fomo-grid" style={{ display: 'grid', gap: 12 }}>
           {FIELDS.map((f) => (
             <div key={f.title} className="panel" style={{ margin: 0, padding: '12px 14px' }}>
               <div className="row" style={{ gap: 6 }}>
